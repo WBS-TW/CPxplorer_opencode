@@ -1,5 +1,7 @@
 \# TODO
 
+* **PENDING PUSH (2026-12-12):** Push 3 local commits to `origin/main` (`10d44fa`, `fa4e9bd`, `0866d97`). Blocked: `github.com` DNS-resolves to `20.247.166.64` which is GFW-blocked (TCP connect to :443 times out); working GitHub IPs observed: `140.82.112.4`, `140.82.121.4`. Fix: pin `github.com` to a working IP in the hosts file (needs admin) OR enable a VPN/proxy that reaches GitHub, then run `git push origin main`. Auth is fine — `WBS-TW` token is in the Windows Credential Manager and `git-credential-wincred` retrieves it cleanly.
+
 * CPquant: add option to save all standard peak integration results and calibration curve as a standalone sqlite database. The user can then use this saved sqlite database to use as calibration for other quantification. Design of the database need to consider that the format should be same as the CPquant input and that the shiny app UI need to have checkbox or similar widget to allow user to tell CPquant they want to use a previous standard calibration. Remember to use compact to reduce the context once you exceed 50% context size. 
 
 Already done:
