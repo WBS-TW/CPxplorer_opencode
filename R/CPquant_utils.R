@@ -54,6 +54,78 @@ read_cpquant_skyline <- function(path, standard_types = "Group Mixtures") {
 }
 
 # =========================================================
+# Reusable standard calibration (SQLite)
+# =========================================================
+
+cpquant_schema_version <- 1L
+
+# Write a calibration (standards + fitted curve + metadata) to a standalone
+# SQLite file. Writes to a temp path and renames into place on success so a
+# failure never leaves a half-written file.
+create_calibration_db <- function(path, standards_df, calibration_df, meta) {
+    stopifnot(
+        is.character(path), length(path) == 1,
+        is.data.frame(standards_df),
+        is.data.frame(calibration_df),
+        is.list(meta), length(meta) > 0
+    )
+    tmp <- paste0(path, ".tmp")
+    unlink(tmp, force = TRUE)
+    on.exit(unlink(tmp, force = TRUE), add = TRUE)
+
+    con <- RSQLite::dbConnect(RSQLite::SQLite(), tmp)
+    on.exit({ if (RSQLite::dbIsValid(con)) RSQLite::dbDisconnect(con) }, add = TRUE)
+
+    RSQLite::dbWriteTable(con, "standards", standards_df)
+    RSQLite::dbWriteTable(con, "calibration_curve", calibration_df)
+
+    # metadata: key-value table (values stored as TEXT)
+    meta_df <- tibble::tibble(
+        key   = names(meta),
+        value = vapply(meta, function(x) as.character(x), character(1))
+    )
+    RSQLite::dbWriteTable(con, "metadata", meta_df)
+
+    # Close the connection (releases the file lock) before renaming.
+    RSQLite::dbDisconnect(con)
+    file.rename(tmp, path)
+    invisible(path)
+}
+
+# Read a calibration SQLite file back. Validates the schema_version and
+# returns list(standards, calibration, metadata, schema_version).
+read_calibration_db <- function(path) {
+    stopifnot(is.character(path), length(path) == 1, file.exists(path))
+    con <- RSQLite::dbConnect(RSQLite::SQLite(), path)
+    on.exit(RSQLite::dbDisconnect(con), add = TRUE)
+
+    standards   <- RSQLite::dbReadTable(con, "standards")
+    calibration <- RSQLite::dbReadTable(con, "calibration_curve")
+    metadata_kv <- RSQLite::dbReadTable(con, "metadata")
+
+    # Validate schema_version
+    sv     <- metadata_kv$value[metadata_kv$key == "schema_version"]
+    sv_int <- as.integer(sv)
+    if (length(sv_int) != 1 || is.na(sv_int) || sv_int != cpquant_schema_version) {
+        stop(sprintf(
+            "CPquant calibration schema_version mismatch: file has %s, expected %d.",
+            if (length(sv)) sv else "none", cpquant_schema_version
+        ), call. = FALSE)
+    }
+
+    # Reconstruct metadata list (values as character, schema_version as integer)
+    metadata <- stats::setNames(as.list(metadata_kv$value), metadata_kv$key)
+    metadata$schema_version <- as.integer(metadata$schema_version)
+
+    list(
+        standards      = standards,
+        calibration    = calibration,
+        metadata       = metadata,
+        schema_version = cpquant_schema_version
+    )
+}
+
+# =========================================================
 # Helper UI builders
 # =========================================================
 

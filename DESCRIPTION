@@ -27,6 +27,7 @@ Imports:
     purrr,
     readr,
     readxl,
+    RSQLite,
     shiny,
     shinythemes,
     stringr,
