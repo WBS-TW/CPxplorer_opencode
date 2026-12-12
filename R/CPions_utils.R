@@ -335,39 +335,34 @@ calculate_haloperc <- function(Molecule_Formula) {
 
 generateInput_Envipat_normal <- function(data = data, group = group, adduct_ions = adduct_ions, fragment_ions = fragment_ions) {
 
+    # Halo_perc per compound class (vectorized; avoids deprecated scalar-LHS case_when)
+    if (group == "PCA") {
+        halo_perc <- round(35.45*data$Cl / (12.01*data$C + 1.008*(2*data$C+2-data$Cl) + 35.45*data$Cl)*100, 0)
+    } else if (group == "PCO") {
+        halo_perc <- round(35.45*data$Cl / (12.01*data$C + 1.008*(2*data$C-data$Cl) + 35.45*data$Cl)*100, 0)
+    } else {
+        halo_perc <- rep(NA_real_, nrow(data))
+    }
+    compound_class <- if (group == "PCA") "PCA" else if (group == "PCO") "PCO" else if (group == "BCA") "BCA" else NA_character_
+
+    # Fragment-ion adjustments (scalar deltas; avoids deprecated scalar-LHS case_when)
+    cl_delta <- if (fragment_ions == "-Cl") -1 else if (fragment_ions == "-HCl") -1 else if (fragment_ions == "+Cl") 1 else if (fragment_ions == "-Cl-HCl") -2 else if (fragment_ions == "-Cl-2HCl") -3 else if (fragment_ions == "-Cl-3HCl") -4 else if (fragment_ions == "-Cl-4HCl") -5 else if (fragment_ions == "-2Cl-HCl") -3 else 0
+    h_delta <- if (fragment_ions == "-H") -1 else if (fragment_ions == "-HCl") -1 else if (fragment_ions == "-Cl-HCl") -1 else if (fragment_ions == "-Cl-2HCl") -2 else if (fragment_ions == "-Cl-3HCl") -3 else if (fragment_ions == "-Cl-4HCl") -4 else if (fragment_ions == "-2Cl-HCl") -1 else 0
+    br_val <- if (fragment_ions == "+Br") 1L else 0L
+    # Adduct_Formula must reflect the fragment-ion-adjusted Cl/H (e.g. +Cl -> Cl+1),
+    # matching the original case_when behaviour; using raw data$Cl/data$H would drop the adduct.
+    adj_Cl <- data$Cl + cl_delta
+    adj_H <- data$H + h_delta
+    adduct_formula <- if (fragment_ions == "+Br") paste0("C", data$C, "H", adj_H, "Cl", adj_Cl, "Br", br_val) else paste0("C", data$C, "H", adj_H, "Cl", adj_Cl)
+
     data <- data |>
-        dplyr::mutate(Halo_perc = dplyr::case_when(group == "PCA" ~ round(35.45*Cl / (12.01*C + 1.008*(2*C+2-Cl) + 35.45*Cl)*100, 0),
-                                     group == "PCO" ~ round(35.45*Cl / (12.01*C + 1.008*(2*C-Cl) + 35.45*Cl)*100, 0))) |>
-        dplyr::mutate(Compound_Class = dplyr::case_when(group == "PCA" ~ "PCA",
-                                                        group == "PCO" ~"PCO",
-                                                        group == "BCA" ~ "BCA")) |>
+        dplyr::mutate(Halo_perc = halo_perc) |>
+        dplyr::mutate(Compound_Class = compound_class) |>
         dplyr::mutate(Adduct = adduct_ions) |>
-        dplyr::mutate(Cl = dplyr::case_when(
-            fragment_ions == "-Cl" ~ Cl-1,
-            fragment_ions == "-HCl" ~ Cl-1,
-            fragment_ions == "+Cl" ~ Cl+1,
-            fragment_ions == "-Cl-HCl" ~ Cl-2,
-            fragment_ions == "-Cl-2HCl" ~ Cl-3,
-            fragment_ions == "-Cl-3HCl" ~ Cl-4,
-            fragment_ions == "-Cl-4HCl" ~ Cl-5,
-            fragment_ions == "-2Cl-HCl" ~ Cl-3,
-            .default = Cl)) |>
-        dplyr::mutate(H = dplyr::case_when(
-            fragment_ions == "-H" ~ H-1,
-            fragment_ions == "-HCl" ~ H-1,
-            fragment_ions == "-Cl-HCl" ~ H-1,
-            fragment_ions == "-Cl-2HCl" ~ H-2,
-            fragment_ions == "-Cl-3HCl" ~ H-3,
-            fragment_ions == "-Cl-4HCl" ~ H-4,
-            fragment_ions == "-2Cl-HCl" ~ H-1,
-            .default = H)) |>
-        dplyr::mutate(Br = dplyr::case_when(
-            fragment_ions == "+Br" ~ 1,
-            TRUE ~0
-        )) |>
-        dplyr::mutate(Adduct_Formula = dplyr::case_when(
-            fragment_ions != "+Br" ~ paste0("C", C, "H", H, "Cl", Cl),
-            fragment_ions == "+Br" ~ paste0("C", C, "H", H, "Cl", Cl, "Br", Br))) |>
+        dplyr::mutate(Cl = Cl + cl_delta) |>
+        dplyr::mutate(H = H + h_delta) |>
+        dplyr::mutate(Br = br_val) |>
+        dplyr::mutate(Adduct_Formula = adduct_formula) |>
         dplyr::select(Molecule_Formula, Compound_Class, Halo_perc, Charge, Adduct, Adduct_Formula, C, H, Cl)
 
     return(data)
@@ -380,32 +375,19 @@ generateInput_Envipat_normal <- function(data = data, group = group, adduct_ions
 
 generateInput_Envipat_BCA <- function(data = data, group = group, adduct_ions = adduct_ions, fragment_ions = fragment_ions) {
 
+    compound_class <- if (group == "PCA") "PCA" else if (group == "PCO") "PCO" else if (group == "BCA") "BCA" else NA_character_
+
+    # Fragment-ion adjustments (scalar deltas; avoids deprecated scalar-LHS case_when)
+    cl_delta <- if (fragment_ions == "-Cl") -1 else if (fragment_ions == "-HCl") -1 else if (fragment_ions == "+Cl") 1 else if (fragment_ions == "-Cl-HCl") -2 else if (fragment_ions == "-Cl-2HCl") -3 else if (fragment_ions == "-Cl-3HCl") -4 else if (fragment_ions == "-Cl-4HCl") -5 else if (fragment_ions == "-2Cl-HCl") -3 else 0
+    h_delta <- if (fragment_ions == "-H") -1 else if (fragment_ions == "-HCl") -1 else if (fragment_ions == "-Cl-HCl") -1 else if (fragment_ions == "-Cl-2HCl") -2 else if (fragment_ions == "-Cl-3HCl") -3 else if (fragment_ions == "-Cl-4HCl") -4 else if (fragment_ions == "-2Cl-HCl") -1 else 0
 
     data <- data |>
-        dplyr::mutate(Halo_perc = round((35.45*Cl+79.90*Br) / (12.01*C + 1.008*(2*C-Cl-Br) + 35.45*Cl+79.90*Br)*100, 0)) |>
-        dplyr::mutate(Compound_Class = dplyr::case_when(group == "PCA" ~ "PCA",
-                                                        group == "PCO" ~"PCO",
-                                                        group == "BCA" ~ "BCA")) |>
+        # Use the actual hydrogen count (H = 2*C+2-Cl-Br for BCA) in the denominator
+        dplyr::mutate(Halo_perc = round((35.45*Cl+79.90*Br) / (12.01*C + 1.008*H + 35.45*Cl+79.90*Br)*100, 0)) |>
+        dplyr::mutate(Compound_Class = compound_class) |>
         dplyr::mutate(Adduct = adduct_ions) |>
-        dplyr::mutate(Cl = dplyr::case_when(
-            fragment_ions == "-Cl" ~ Cl-1,
-            fragment_ions == "-HCl" ~ Cl-1,
-            fragment_ions == "+Cl" ~ Cl+1,
-            fragment_ions == "-Cl-HCl" ~ Cl-2,
-            fragment_ions == "-Cl-2HCl" ~ Cl-3,
-            fragment_ions == "-Cl-3HCl" ~ Cl-4,
-            fragment_ions == "-Cl-4HCl" ~ Cl-5,
-            fragment_ions == "-2Cl-HCl" ~ Cl-3,
-            .default = Cl)) |>
-        dplyr::mutate(H = dplyr::case_when(
-            fragment_ions == "-H" ~ H-1,
-            fragment_ions == "-HCl" ~ H-1,
-            fragment_ions == "-Cl-HCl" ~ H-1,
-            fragment_ions == "-Cl-2HCl" ~ H-2,
-            fragment_ions == "-Cl-3HCl" ~ H-3,
-            fragment_ions == "-Cl-4HCl" ~ H-4,
-            fragment_ions == "-2Cl-HCl" ~ H-1,
-            .default = H)) |>
+        dplyr::mutate(Cl = Cl + cl_delta) |>
+        dplyr::mutate(H = H + h_delta) |>
         dplyr::mutate(Adduct_Formula = paste0("C", C, "H", H, "Cl", Cl, "Br", Br)) |>
         dplyr::select(Molecule_Formula, Compound_Class, Halo_perc, Charge, Adduct, Adduct_Formula, C, H, Cl, Br)
 
@@ -422,6 +404,10 @@ generateInput_Envipat_advanced <- function(data = data, Class = Class, Adduct_Io
     if (!"S" %in% names(data)) data$S <- 0
     if (!"F" %in% names(data)) data$`F` <- 0
 
+    # Fragment-ion adjustments (scalar deltas; avoids deprecated scalar-LHS case_when)
+    cl_delta <- if (Adduct_Ion == "-Cl") -1 else if (Adduct_Ion == "-HCl") -1 else if (Adduct_Ion == "+Cl") 1 else if (Adduct_Ion == "-Cl-HCl") -2 else if (Adduct_Ion == "-Cl-2HCl") -3 else if (Adduct_Ion == "-Cl-3HCl") -4 else if (Adduct_Ion == "-Cl-4HCl") -5 else if (Adduct_Ion == "-2Cl-HCl") -3 else 0
+    h_delta <- if (Adduct_Ion == "-H") -1 else if (Adduct_Ion == "-HCl") -1 else if (Adduct_Ion == "-Cl-HCl") -1 else if (Adduct_Ion == "-Cl-2HCl") -2 else if (Adduct_Ion == "-Cl-3HCl") -3 else if (Adduct_Ion == "-Cl-4HCl") -4 else if (Adduct_Ion == "-2Cl-HCl") -1 else 0
+
     data <- data |>
         dplyr::mutate(Adduct_Ion = Adduct_Ion) |>
         dplyr::mutate(Charge = Charge) |>
@@ -432,32 +418,16 @@ generateInput_Envipat_advanced <- function(data = data, Class = Class, Adduct_Io
         dplyr::mutate(Compound_Class = Class) |>
         #dplyr::mutate(TP = TP) |>
         dplyr::mutate(TP = paste0(TP)) |>
-        dplyr::mutate(Cl = dplyr::case_when(
-            Adduct_Ion == "-Cl" ~ Cl-1,
-            Adduct_Ion == "-HCl" ~ Cl-1,
-            Adduct_Ion == "+Cl" ~ Cl+1,
-            Adduct_Ion == "-Cl-HCl" ~ Cl-2,
-            Adduct_Ion == "-Cl-2HCl" ~ Cl-3,
-            Adduct_Ion == "-Cl-3HCl" ~ Cl-4,
-            Adduct_Ion == "-Cl-4HCl" ~ Cl-5,
-            Adduct_Ion == "-2Cl-HCl" ~ Cl-3,
-            .default = Cl)) |>
-        dplyr::mutate(H = dplyr::case_when(
-            Adduct_Ion == "-H" ~ H-1,
-            Adduct_Ion == "-HCl" ~ H-1,
-            Adduct_Ion == "-Cl-HCl" ~ H-1,
-            Adduct_Ion == "-Cl-2HCl" ~ H-2,
-            Adduct_Ion == "-Cl-3HCl" ~ H-3,
-            Adduct_Ion == "-Cl-4HCl" ~ H-4,
-            Adduct_Ion == "-2Cl-HCl" ~ H-1,
-            .default = H)) |>
+        # Halo_perc from the original molecule (before adduct-ion adjustments), vectorized
+        dplyr::mutate(Halo_perc = round(
+            (35.4527 * Cl + 79.904 * Br) /
+            (12.011 * C + 1.00794 * H + 15.9994 * O + 32.066 * S + 35.4527 * Cl + 79.904 * Br + 18.9984 * `F`) * 100, 0)) |>
+        dplyr::mutate(Cl = Cl + cl_delta) |>
+        dplyr::mutate(H = H + h_delta) |>
         dplyr::mutate(Br = ifelse(is.na(Br), 0, Br)) |>
         dplyr::mutate(Br = ifelse(Adduct_Ion == "+Br", Br+1, Br)) |>
         dplyr::mutate(`F` = ifelse(Adduct_Ion == "+F", `F`+1, `F`)) |>
-        dplyr::mutate(Adduct_Formula = create_formula(C, H, Cl, Br, S, O, `F`))|>
-        dplyr::rowwise() |>
-        dplyr::mutate(Halo_perc = calculate_haloperc(Molecule_Formula)) |>
-        dplyr::ungroup() |>
+        dplyr::mutate(Adduct_Formula = create_formula(C, H, Cl, Br, S, O, `F`)) |>
         dplyr::select(Molecule_Formula, Parent_Formula, Adduct, Halo_perc, Charge, Compound_Class, TP, Adduct_Ion, Adduct_Formula, C, H, Cl, Br, S, O, `F`)
 
     return(data)
@@ -487,7 +457,10 @@ getAdduct_normal <- function(adduct_ions, C, Cl, Clmax, threshold) {
             dplyr::mutate(Molecule_Formula = paste0("C", C, "H", H, "Cl", Cl)) |>
             dplyr::select(Molecule_Formula, C, H, Cl)
     }  else {
-        print("Input not correct, only PCA or PCO is allowed")
+        stop(sprintf(
+            "getAdduct_normal: unsupported compound group '%s' (only PCA or PCO is allowed)",
+            if (is.na(group)) NA_character_ else group
+        ), call. = FALSE)
     }
 
 
@@ -651,7 +624,10 @@ getAdduct_BCA <- function(adduct_ions, C, Cl, Br, Clmax, Brmax, threshold) {
             dplyr::mutate(Molecule_Formula = paste0("C", C, "H", H, "Cl", Cl, "Br", Br)) |> #add chemical formula
             dplyr::select(Molecule_Formula, C, H, Cl, Br) # move Formula to first column
     }  else {
-        print("Input not correct, only BCA is allowed")
+        stop(sprintf(
+            "getAdduct_BCA: unsupported compound group '%s' (only BCA is allowed)",
+            if (is.na(group)) NA_character_ else group
+        ), call. = FALSE)
     }
 
     # check chem_forms
@@ -1686,17 +1662,41 @@ isotopes <- structure(list(element = c("H", "H", "He", "He", "Li", "Li",
 
 addISRS <- function(ISRS_input, CP_allions, threshold) {
 
-    ISRS <- unlist(str_split(ISRS_input, "\n"))
+    ISRS_lines <- stringr::str_trim(unlist(stringr::str_split(ISRS_input, "\n")))
+    ISRS_lines <- ISRS_lines[ISRS_lines != ""]
+
+    if (length(ISRS_lines) == 0L) {
+        return(CP_allions)
+    }
+
+    # Validate each line: "<Compound_Class> <Adduct_Formula> <Charge>"
+    parsed <- lapply(ISRS_lines, function(line) {
+        parts <- strsplit(line, "\\s+")[[1]]
+        if (length(parts) != 3L) {
+            stop(sprintf(
+                "ISRS entry '%s' must have exactly 3 space-separated fields: '<Compound_Class> <Adduct_Formula> <Charge>'",
+                line
+            ), call. = FALSE)
+        }
+        charge <- parts[[3]]
+        if (!charge %in% c("+", "-")) {
+            stop(sprintf(
+                "ISRS entry '%s': charge must be '+' or '-', got '%s'",
+                line, charge
+            ), call. = FALSE)
+        }
+        list(
+            Compound_Class = parts[[1]],
+            Adduct_Formula = parts[[2]],
+            Charge = if (charge == "+") 1 else -1
+        )
+    })
+
+    ISRS <- tibble::as_tibble(parsed)
 
         ISRS_data <- list()
 
-        ISRS <- tibble::tibble(text = ISRS) %>%
-            tidyr::separate(text, into = c("Compound_Class", "Adduct_Formula", "Charge"), sep = " ") |>
-            dplyr::mutate(Charge = dplyr::case_when(
-                Charge == "+" ~ 1,
-                Charge == "-" ~ -1))
-
-        for (i in seq_along(ISRS$Adduct_Formula)) {
+        for (i in seq_len(nrow(ISRS))) {
             Compound_Class <- ISRS$Compound_Class[i]
             Adduct_Formula <- ISRS$Adduct_Formula[i]
             Charge <- ISRS$Charge[i]

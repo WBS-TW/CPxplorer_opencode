@@ -316,7 +316,11 @@ CPquant <- function(...){
             if (identical(input$quanSum, "Sum Quan+Qual")) {
                 df <- df |>
                     dplyr::group_by(Replicate_Name, Molecule_List, Molecule) |>
-                    dplyr::mutate(Area = sum(Area)) |>
+                    dplyr::mutate(
+                        Area = sum(Area, na.rm = TRUE),
+                        Isotope_Label_Type = "Quan"
+                    ) |>
+                    dplyr::distinct(Replicate_Name, Molecule_List, Molecule, .keep_all = TRUE) |>
                     dplyr::ungroup()
             }
 
@@ -412,14 +416,24 @@ CPquant <- function(...){
                                   Batch_Name != "NA") |>
                     dplyr::mutate(
                         C_range = stringr::str_extract_all(Quantification_Group, "\\d+"),
-                        C_min = as.numeric(purrr::map_chr(C_range, ~ .x[1])),
-                        C_max = as.numeric(purrr::map_chr(C_range, function(x) { if (length(x) > 1) { x[2] } else { x[1] } }))
+                        # No digits -> no C-range restriction (include all C_numbers)
+                        C_min = purrr::map_dbl(C_range, ~ if (length(.x) > 0) as.numeric(.x[1]) else -Inf),
+                        C_max = purrr::map_dbl(C_range, ~ if (length(.x) > 1) as.numeric(.x[2]) else if (length(.x) == 1) as.numeric(.x[1]) else Inf)
                     ) |>
                     dplyr::select(-C_range) |>
+                    # Drop groups with an invalid C-range (C_min > C_max) explicitly
+                    dplyr::filter(C_min <= C_max) |>
                     dplyr::group_by(Batch_Name, Sample_Type, Molecule, Molecule_List, C_number, Cl_number, PCA, Quantification_Group, C_min, C_max) |>
                     tidyr::nest() |>
                     dplyr::filter(C_number >= C_min & C_number <= C_max) |>
-                    dplyr::mutate(models = purrr::map(data, ~ lm(Area ~ Analyte_Concentration, data = .x))) |>
+                    dplyr::mutate(models = purrr::map(data, ~ {
+                        if (nrow(.x) >= 2) {
+                            lm(Area ~ Analyte_Concentration, data = .x)
+                        } else {
+                            # <2 calibration points: slope is undefined -> NA (excluded downstream)
+                            suppressWarnings(lm(Area ~ Analyte_Concentration, data = .x))
+                        }
+                    })) |>
                     dplyr::mutate(coef = purrr::map(models, coef)) |>
                     dplyr::mutate(RF = purrr::map_dbl(models, ~ coef(.x)["Analyte_Concentration"])) |>
                     dplyr::mutate(intercept = purrr::map(coef, purrr::pluck("(Intercept)"))) |>
@@ -610,7 +624,9 @@ CPquant <- function(...){
                             ~ perform_deconvolution(
                                 dplyr::select(.x, Relative_Area),
                                 combined_standard,
-                                CPs_standards_sum_RF
+                                CPs_standards_sum_RF,
+                                sample_name = .x$Replicate_Name[[1]],
+                                sample_molecules = .x$Molecule
                             )
                         )) |>
                         dplyr::mutate(sum_Area = purrr::map_dbl(data, ~ sum(.x$Area))) |>
@@ -704,7 +720,7 @@ CPquant <- function(...){
                             deconvolution |>
                                 dplyr::mutate(data = purrr::map2(data, deconv_resolved, ~ dplyr::inner_join(.x, .y, by = "Molecule"))) |>
                                 dplyr::mutate(data = purrr::map(data, ~ .x |>
-                                                                    dplyr::mutate(resolved_distribution = deconv_resolved / sum(deconv_resolved)))) |>
+                                                                    dplyr::mutate(resolved_distribution = { s <- sum(deconv_resolved, na.rm = TRUE); if (s > 0) deconv_resolved / s else rep(0, length(deconv_resolved)) }))) |>
                                 dplyr::select(-deconv_resolved, -Sample_Dilution_Factor) |>
                                 tidyr::unnest(data) |>
                                 dplyr::mutate(Deconvoluted_Distribution = as.numeric(resolved_distribution)) |>
@@ -833,14 +849,14 @@ CPquant <- function(...){
                         MDL_data <- deconvolution |>
                             dplyr::filter(Sample_Type == "Blank") |>
                             dplyr::summarize(
-                                MDL_sumPCA = mean(Concentration) + 3 * stats::sd(Concentration, na.rm = TRUE),
+                                MDL_sumPCA = mean(Concentration, na.rm = TRUE) + 3 * tidyr::replace_na(stats::sd(Concentration, na.rm = TRUE), 0),
                                 number_of_blanks = dplyr::n_distinct(Replicate_Name)
                             )
                     } else if (input$blankSubtraction == "Yes, by avg area of blanks") {
                         MDL_data <- deconvolution |>
                             dplyr::filter(Sample_Type == "Blank") |>
                             dplyr::summarize(
-                                MDL_sumPCA = 3 * stats::sd(Concentration, na.rm = TRUE),
+                                MDL_sumPCA = 3 * tidyr::replace_na(stats::sd(Concentration, na.rm = TRUE), 0),
                                 number_of_blanks = dplyr::n_distinct(Replicate_Name)
                             )
                     }
@@ -896,7 +912,7 @@ CPquant <- function(...){
                 Sample_distribution <- Samples_Concentration() |>
                     dplyr::mutate(data = purrr::map2(data, deconv_resolved, ~ dplyr::inner_join(.x, .y, by = "Molecule"))) |>
                     dplyr::mutate(data = purrr::map(data, ~ .x |>
-                                                        dplyr::mutate(resolved_distribution = deconv_resolved / sum(deconv_resolved)))) |>
+                                                        dplyr::mutate(resolved_distribution = { s <- sum(deconv_resolved, na.rm = TRUE); if (s > 0) deconv_resolved / s else rep(0, length(deconv_resolved)) }))) |>
                     dplyr::select(-deconv_resolved, -Sample_Dilution_Factor) |>
                     tidyr::unnest(data) |>
                     dplyr::mutate(resolved_distribution = as.numeric(resolved_distribution)) |>

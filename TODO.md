@@ -1,6 +1,6 @@
 \# TODO
 
-
+* CPquant: add option to save all standard peak integration results and calibration curve as a standalone sqlite database. The user can then use this saved sqlite database to use as calibration for other quantification. Design of the database need to consider that the format should be same as the CPquant input and that the shiny app UI need to have checkbox or similar widget to allow user to tell CPquant they want to use a previous standard calibration. Remember to use compact to reduce the context once you exceed 50% context size. 
 
 Already done:
 * For the Advanced settings, refactor the code for user input of transformation products to make it easier and more systematic to add more transformation products. Suggest additional transformation products that are relevant besides the current ones. More examples are in the @/inst/CPions_TP_formula.xlsx file. When you add additional transformation products, also fill in these in the rows of the @inst/CPions_TP_formula.xlsx file.

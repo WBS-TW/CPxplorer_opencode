@@ -281,7 +281,7 @@ CPions_server <- function(input, output, session) {
     # Set reactive values from user input
 
     # GENERAL
-    MSresolution <- shiny::eventReactive(input$go2, {as.integer(input$MSresolution)})
+    MSresolution <- shiny::reactive({as.integer(input$MSresolution)})
     CP_allions_compl2 <- shiny::reactiveVal(NULL) # save as global object after calculate the interfering ions for skyline
     CP_allions_skyline_reactive <- shiny::reactiveVal(NULL)
 
@@ -497,7 +497,7 @@ CPions_server <- function(input, output, session) {
         CP_allions_compl2(CP_allions_interfere)
 
         # Output scatterplot: #Cl vs #C  if Br exists
-        if ("79Br" %in% names(CP_allions_compl2) == TRUE){
+        if ("79Br" %in% names(CP_allions_compl2()) == TRUE){
             output$Plotly <- plotly::renderPlotly(
                 p <- CP_allions_interfere |>
                     dplyr::mutate(`79Br` = tidyr::replace_na(`79Br`, 0)) |>

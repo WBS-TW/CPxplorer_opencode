@@ -648,7 +648,8 @@ plot_homologue_group_pattern_comparison <- function(Sample_distribution, input_s
 # =========================================================
 
 perform_deconvolution <- function(df, combined_standard, CPs_standards_sum_RF,
-                                  sample_name = NA_character_) {
+                                  sample_name = NA_character_,
+                                  sample_molecules = NULL) {
 
     df_matrix <- as.matrix(df)
 
@@ -677,6 +678,34 @@ perform_deconvolution <- function(df, combined_standard, CPs_standards_sum_RF,
         }
 
         df_vector <- df_matrix[, "Relative_Area", drop = TRUE]
+    }
+
+    # Align combined_standard rows to the sample's molecule order (if provided).
+    # This prevents nnls from silently pairing the wrong molecules when the
+    # sample's molecule order differs from the standards' order.
+    if (!is.null(sample_molecules)) {
+        std_molecules <- rownames(combined_standard)
+        if (is.null(std_molecules) || length(std_molecules) == 0L) {
+            stop("perform_deconvolution: 'combined_standard' must have rownames (molecule names) when 'sample_molecules' is provided", call. = FALSE)
+        }
+        if (length(sample_molecules) != nrow(combined_standard)) {
+            stop(sprintf(
+                "Deconvolution failed for sample '%s': incompatible pattern dimensions.\n\n  • Sample molecules = %d\n  • Standard molecules = %d\n\nCheck that the set of homologues (Molecule) in the samples matches the standards.",
+                sample_label, length(sample_molecules), nrow(combined_standard)
+            ), call. = FALSE)
+        }
+        missing_in_std <- setdiff(sample_molecules, std_molecules)
+        extra_in_std <- setdiff(std_molecules, sample_molecules)
+        if (length(missing_in_std) > 0L || length(extra_in_std) > 0L) {
+            stop(sprintf(
+                "Deconvolution failed for sample '%s': molecule sets do not match.\n  • In sample but not in standards: %s\n  • In standards but not in sample: %s",
+                sample_label,
+                paste(missing_in_std, collapse = ", "),
+                paste(extra_in_std, collapse = ", ")
+            ), call. = FALSE)
+        }
+        # Reorder rows of combined_standard to match the sample's molecule order
+        combined_standard <- combined_standard[sample_molecules, , drop = FALSE]
     }
 
     # Dimension compatibility: rows (molecules) of combined_standard must match length of df_vector
