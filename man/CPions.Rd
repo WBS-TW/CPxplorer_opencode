@@ -6,9 +6,6 @@
 \usage{
 CPions(...)
 }
-\arguments{
-\item{...}{}
-}
 \description{
 CPions
 }

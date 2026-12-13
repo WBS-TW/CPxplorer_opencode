@@ -68,6 +68,19 @@ CPquant <- function(...){
                             title = "Wait until import file is fully loaded before pressing!",
                             shiny::actionButton('go', 'Proceed', width = "100%")
                         ),
+                        shiny::tags$hr(),
+                        shiny::checkboxInput("usePrevStd", "Use a previously saved standard calibration", FALSE),
+                        shiny::conditionalPanel(
+                            condition = "input.usePrevStd == true",
+                            shiny::fileInput("prevStdFile", "Choose the .sqlite calibration file",
+                                             accept = c(".sqlite", ".db")),
+                            shiny::tags$p("Requires RS correction in both the saved calibration and this run.",
+                                          style = "font-size: 12px; color: #6b7280;")
+                        ),
+                        shiny::tags$hr(),
+                        shiny::actionButton("saveCal", "Save calibration to SQLite", width = "100%"),
+                        shiny::tags$p("Saves the standards + fitted curve of the last Proceed run (requires RS correction).",
+                                      style = "font-size: 12px; color: #6b7280;"),
                         shiny::uiOutput("defineVariables")
                     ),
                     shiny::mainPanel(
@@ -181,6 +194,7 @@ CPquant <- function(...){
                         "Choose tab:",
                         choices = c(
                             "Recovery and MDL",
+                            "Calibration Validation",
                             "Isotope Similarity Heatmap",
                             "Isotope QC Summary",
                             "Isotope Pattern Overlay"
@@ -201,6 +215,10 @@ CPquant <- function(...){
                         DT::DTOutput("table_recovery"),
                         shiny::br(),
                         DT::DTOutput("table_MDL")
+                    ),
+                    shiny::conditionalPanel(
+                        condition = "input.navQAQC == 'Calibration Validation'",
+                        shiny::uiOutput("calValidationUI")
                     ),
                     shiny::conditionalPanel(
                         condition = "input.navQAQC == 'Isotope QC Summary'",
@@ -324,7 +342,8 @@ CPquant <- function(...){
                     dplyr::ungroup()
             }
 
-            # RS normalization
+            # RS normalization — keep the per-replicate RS_Area so the
+            # calibration save path can report Area_raw / Area_norm consistently.
             if (identical(input$correctWithRS, "Yes") && any(df$Molecule_List == "RS")) {
                 if (!is.null(input$chooseRS) && nzchar(input$chooseRS)) {
                     df <- df |>
@@ -336,6 +355,7 @@ CPquant <- function(...){
                             Area = dplyr::if_else(!is.na(.rs_val) & .rs_val > 0, Area / .rs_val, NA_real_)
                         ) |>
                         dplyr::ungroup() |>
+                        dplyr::mutate(RS_Area = .rs_val) |>
                         dplyr::select(-.rs_val)
                 }
             }
@@ -377,6 +397,8 @@ CPquant <- function(...){
         removeRsquared <- shiny::eventReactive(input$go, { as.numeric(input$removeRsquared) })
         Samples_Concentration <- reactiveVal() # store deconvolution for other tabs
         Isotope_QC <- reactiveVal(NULL)
+        fittedCal <- reactiveVal(NULL)          # fitted CPs_standards from the last Proceed (refit path)
+        Calibration_Validation <- reactiveVal(NULL)  # validation frames when reusing a stored calibration
 
         # ---- Raw table & plot (reflect auto removal) ----
         output$table_Skyline_output <- DT::renderDT({
@@ -386,6 +408,60 @@ CPquant <- function(...){
 
         output$plot_Skyline_output <- plotly::renderPlotly({
             plot_skyline_output(Skyline_output())
+        })
+
+        # =========================================================
+        # Save the fitted calibration to a standalone SQLite file
+        # =========================================================
+        shiny::observeEvent(input$saveCal, {
+            if (input$correctWithRS != "Yes") {
+                showModal(modalDialog(
+                    title = "Cannot save calibration",
+                    "Saving a reusable calibration requires RS correction ('Correct with RS area' = Yes).",
+                    easyClose = TRUE, footer = modalButton("OK")
+                ))
+                return(invisible())
+            }
+            if (is.null(fittedCal())) {
+                showModal(modalDialog(
+                    title = "Nothing to save",
+                    "Press Proceed first (with RS correction) so a calibration curve is fitted.",
+                    easyClose = TRUE, footer = modalButton("OK")
+                ))
+                return(invisible())
+            }
+
+            result <- tryCatch({
+                standards_df <- build_calibration_standards(Skyline_output(), rs_applied = TRUE)
+                calibration_df <- build_calibration_curve(fittedCal(), concentration_unit = input$quanUnit)
+                meta <- build_calibration_meta(
+                    quanSum = input$quanSum,
+                    blankSubtraction = input$blankSubtraction,
+                    rs_molecule = input$chooseRS,
+                    rs_correction = "Yes",
+                    quanti_unit = input$quanUnit,
+                    n_standard_levels = length(unique(standards_df$Replicate_Name)),
+                    n_molecules = length(unique(standards_df$Molecule)),
+                    source_file = basename(input$fileInput$name)
+                )
+                path <- shiny::showSaveDialog("Save calibration",
+                                              defaultfile = "CPquant_calibration.sqlite",
+                                              filter = "SQLite database (*.sqlite)|*.sqlite")
+                if (is.null(path) || !nzchar(path)) return("cancelled")
+                create_calibration_db(path, standards_df, calibration_df, meta)
+                path
+            }, error = function(e) e)
+
+            if (inherits(result, "error")) {
+                showModal(modalDialog(title = "Save failed", conditionMessage(result),
+                                      easyClose = TRUE, footer = modalButton("OK")))
+            } else if (identical(result, "cancelled")) {
+                NULL
+            } else {
+                showModal(modalDialog(title = "Calibration saved",
+                                      paste("Saved to:", result),
+                                      easyClose = TRUE, footer = modalButton("OK")))
+            }
         })
 
         # =========================================================
@@ -408,6 +484,51 @@ CPquant <- function(...){
             progress$set(value = 0.2, detail = "Preparing standards data")
 
             if (input$standardTypes == "Group Mixtures") {
+                use_prev <- identical(input$usePrevStd, TRUE)
+
+                if (use_prev) {
+                    # ---- Reuse a stored calibration (guards first) ----
+                    if (input$correctWithRS != "Yes") {
+                        showModal(modalDialog(
+                            title = "RS correction required",
+                            "Reusing a stored calibration requires RS correction ('Correct with RS area' = Yes) so signals are comparable across batches.",
+                            easyClose = TRUE, footer = modalButton("OK")
+                        ))
+                        return()
+                    }
+                    if (is.null(input$prevStdFile)) {
+                        showModal(modalDialog(
+                            title = "No calibration file chosen",
+                            "Choose the .sqlite calibration file to reuse.",
+                            easyClose = TRUE, footer = modalButton("OK")
+                        ))
+                        return()
+                    }
+                    stored <- tryCatch(read_calibration_db(input$prevStdFile$datapath), error = function(e) e)
+                    if (inherits(stored, "error")) {
+                        showModal(modalDialog(title = "Cannot read calibration file", conditionMessage(stored),
+                                              easyClose = TRUE, footer = modalButton("OK")))
+                        return()
+                    }
+                    unknown_mols <- Skyline_output_filt |>
+                        dplyr::filter(Sample_Type %in% c("Unknown", "Blank"),
+                                      !Molecule_List %in% c("IS", "RS", "VS"),
+                                      Isotope_Label_Type == "Quan") |>
+                        dplyr::pull(Molecule) |> unique()
+                    stored_mols <- unique(stored$calibration$Molecule)
+                    compat <- tryCatch(
+                        check_reuse_compatibility(stored$metadata, input$quanSum, stored_mols, unknown_mols),
+                        error = function(e) e
+                    )
+                    if (inherits(compat, "error")) {
+                        showModal(modalDialog(title = "Incompatible calibration", conditionMessage(compat),
+                                              easyClose = TRUE, footer = modalButton("OK")))
+                        return()
+                    }
+                    reuse_mat <- build_reuse_standard_matrix(stored$calibration)
+                    combined_standard <- reuse_mat$combined_standard
+                    CPs_standards_sum_RF <- reuse_mat$sum_RF
+                } else {
                 # All Molecule that does not meet RF, cal_rsquared criteria will be mutated to RF=0 (not included into calibration)
                 CPs_standards <- Skyline_output_filt |>
                     dplyr::filter(Sample_Type == "Standard",
@@ -448,6 +569,8 @@ CPquant <- function(...){
                     dplyr::group_by(Batch_Name) |>
                     dplyr::mutate(Sum_RF_group = sum(RF, na.rm = TRUE)) |>
                     dplyr::ungroup()
+                fittedCal(CPs_standards)
+                }
 
                 progress$set(value = 0.6, detail = "Preparing sample data")
 
@@ -471,44 +594,62 @@ CPquant <- function(...){
 
                 ###### Table for Calibration Curves ######
                 output$CalibrationIncluded <- DT::renderDT({
-                    req(CPs_standards)
+                    if (use_prev) {
+                        stored$calibration |>
+                            dplyr::select(Batch_Name, Molecule, Molecule_List, RF, Intercept, Cal_R2, Sum_RF_group, RF_included) |>
+                            dplyr::mutate(
+                                RF = round(as.numeric(RF), 7),
+                                Intercept = round(as.numeric(Intercept), 3),
+                                Cal_R2 = round(as.numeric(Cal_R2), 3)
+                            ) |>
+                            DT::datatable(options = list(pageLength = 40))
+                    } else {
+                        req(CPs_standards)
 
-                    # Fully flatten CPs_standards (removes list-cols, ensures every column is atomic)
-                    CPs_standards |>
-                        dplyr::ungroup() |>
-                        filter(RF > 0) |>
-                        dplyr::select(
-                            Batch_Name,
-                            Quantification_Group,
-                            Molecule_List,
-                            Molecule,
-                            C_number,
-                            Cl_number,
-                            PCA,
-                            RF,
-                            intercept,
-                            cal_rsquared
-                        ) |>
-                        dplyr::mutate(
-                            RF = round(as.numeric(RF), 7),
-                            intercept = round(as.numeric(intercept), 3),
-                            cal_rsquared = round(as.numeric(cal_rsquared), 3)
-                        ) |>
-                        DT::datatable(options = list(pageLength = 40))
+                        # Fully flatten CPs_standards (removes list-cols, ensures every column is atomic)
+                        CPs_standards |>
+                            dplyr::ungroup() |>
+                            filter(RF > 0) |>
+                            dplyr::select(
+                                Batch_Name,
+                                Quantification_Group,
+                                Molecule_List,
+                                Molecule,
+                                C_number,
+                                Cl_number,
+                                PCA,
+                                RF,
+                                intercept,
+                                cal_rsquared
+                            ) |>
+                            dplyr::mutate(
+                                RF = round(as.numeric(RF), 7),
+                                intercept = round(as.numeric(intercept), 3),
+                                cal_rsquared = round(as.numeric(cal_rsquared), 3)
+                            ) |>
+                            DT::datatable(options = list(pageLength = 40))
+                    }
 
                 })
 
 
                 output$CalibrationRemoved <- DT::renderDT({
-                    CPs_standards |>
-                        dplyr::filter(RF <= 0) |>
-                        dplyr::mutate(coef = purrr::map(models, coef)) |>
-                        dplyr::mutate(RF = purrr::map_dbl(models, ~ coef(.x)["Analyte_Concentration"])) |>
-                        dplyr::mutate(intercept = purrr::map(coef, purrr::pluck("(Intercept)"))) |>
-                        dplyr::select(Batch_Name, Molecule, Quantification_Group, RF, intercept, cal_rsquared) |>
-                        tidyr::unnest(c(RF, intercept)) |>
-                        dplyr::mutate(across(where(is.numeric), ~ signif(.x, digits = 4))) |>
-                        DT::datatable(options = list(pageLength = 40))
+                    if (use_prev) {
+                        stored$calibration |>
+                            dplyr::filter(RF_included == FALSE) |>
+                            dplyr::select(Batch_Name, Molecule, Molecule_List, RF, Intercept, Cal_R2, Sum_RF_group) |>
+                            DT::datatable(options = list(pageLength = 40))
+                    } else {
+                        CPs_standards |>
+                            dplyr::filter(RF <= 0) |>
+                            dplyr::mutate(coef = purrr::map(models, coef)) |>
+                            dplyr::mutate(RF = purrr::map_dbl(models, ~ coef(.x)["Analyte_Concentration"])) |>
+                            dplyr::mutate(intercept = purrr::map(coef, purrr::pluck("(Intercept)"))) |>
+                            dplyr::select(Batch_Name, Molecule, Quantification_Group, RF, intercept, cal_rsquared) |>
+                            tidyr::unnest(c(RF, intercept)) |>
+                            dplyr::mutate(across(where(is.numeric), ~ signif(.x, digits = 4))) |>
+                            DT::datatable(options = list(pageLength = 40))
+                    }
                 })
 
                 ###### Plots: Quan/Qual ratios ######
@@ -598,6 +739,9 @@ CPquant <- function(...){
                 # ---- DECONVOLUTION ----
                 progress$set(value = 0.8, detail = "Performing deconvolution")
 
+                # Refit path: build the standard matrix from the current fit.
+                # Reuse path: combined_standard / CPs_standards_sum_RF already set above.
+                if (!use_prev) {
                 CPs_standards_input <- CPs_standards |>
                     dplyr::select(Molecule, Batch_Name, RF) |>
                     tidyr::pivot_wider(names_from = Batch_Name, values_from = "RF") |>
@@ -614,6 +758,7 @@ CPquant <- function(...){
                 combined_standard <- CPs_standards_input |>
                     tibble::column_to_rownames(var = "Molecule") |>
                     as.matrix()
+                }
 
                 # ---- DECONVOLUTION with UI error popup ----
                 deconvolution <- tryCatch({
@@ -680,6 +825,28 @@ CPquant <- function(...){
 
                 # Store for downstream tabs
                 Samples_Concentration(deconvolution)
+
+                # ---- Validate the stored calibration against re-run standards (reuse path) ----
+                if (use_prev) {
+                    new_std <- Skyline_output_filt |>
+                        dplyr::filter(Sample_Type == "Standard",
+                                      !Molecule_List %in% c("IS", "RS"),
+                                      Isotope_Label_Type == "Quan",
+                                      Batch_Name != "NA")
+                    matched_std <- intersect(unique(new_std$Batch_Name), unique(stored$calibration$Batch_Name))
+                    if (length(matched_std) > 0) {
+                        new_std_m <- new_std |> dplyr::filter(Batch_Name %in% matched_std)
+                        stored_std_m <- stored$standards |> dplyr::filter(Batch_Name %in% matched_std)
+                        stored_cal_m <- stored$calibration |> dplyr::filter(Batch_Name %in% matched_std)
+                        Calibration_Validation(list(
+                            rf = build_validation_rf(stored_cal_m, new_std_m),
+                            intensity = build_validation_intensity(stored_std_m, new_std_m),
+                            recovery = build_validation_recovery(stored_cal_m, new_std_m)
+                        ))
+                    } else {
+                        Calibration_Validation(NULL)
+                    }
+                }
 
                 progress$set(value = 1, detail = "Complete")
 
@@ -885,6 +1052,88 @@ CPquant <- function(...){
 
             } # end if (input$standardTypes == "Group Mixtures")
         })  # end observeEvent(input$go)
+
+        # =========================================================
+        # Calibration Validation panel (QA/QC tab, reuse path)
+        # =========================================================
+        output$calValidationUI <- shiny::renderUI({
+            v <- Calibration_Validation()
+            if (is.null(v)) {
+                return(shiny::tags$p(
+                    "No validation data. Reuse a stored calibration and re-run at least one of its standards to see validation results."
+                ))
+            }
+            n_std <- length(unique(v$recovery$Batch_Name))
+            n_pass_std <- length(unique(v$recovery$Batch_Name[v$recovery$Status == "Pass"]))
+            shiny::tags$div(
+                shiny::tags$h3("Stored calibration validation"),
+                shiny::tags$p(sprintf("Overall: %d/%d re-run standards pass", n_pass_std, n_std)),
+                DT::DTOutput("valVerdict"),
+                shiny::tags$hr(),
+                shiny::h4("Response factor agreement"),
+                DT::DTOutput("valRF"),
+                shiny::tags$hr(),
+                shiny::h4("Normalized intensity agreement"),
+                DT::DTOutput("valIntensity"),
+                shiny::tags$hr(),
+                shiny::h4("Recovery of re-run standards"),
+                DT::DTOutput("valRecovery"),
+                plotly::plotlyOutput("valRecoveryScatter", height = "50vh")
+            )
+        })
+
+        output$valVerdict <- DT::renderDT({
+            req(Calibration_Validation())
+            v <- Calibration_Validation()
+            tibble::tibble(
+                family = c("Response factor", "Normalized intensity", "Recovery"),
+                n_pass = c(
+                    summarize_validation_verdict(v$rf)$n_pass,
+                    summarize_validation_verdict(v$intensity)$n_pass,
+                    summarize_validation_verdict(v$recovery)$n_pass
+                ),
+                n_total = c(
+                    summarize_validation_verdict(v$rf)$n_total,
+                    summarize_validation_verdict(v$intensity)$n_total,
+                    summarize_validation_verdict(v$recovery)$n_total
+                ),
+                worst_status = c(
+                    summarize_validation_verdict(v$rf)$worst_status,
+                    summarize_validation_verdict(v$intensity)$worst_status,
+                    summarize_validation_verdict(v$recovery)$worst_status
+                )
+            ) |>
+                DT::datatable(rownames = FALSE, options = list(pageLength = 10))
+        })
+
+        output$valRF <- DT::renderDT({
+            req(Calibration_Validation())
+            Calibration_Validation()$rf |>
+                DT::datatable(rownames = FALSE, options = list(pageLength = 40))
+        })
+
+        output$valIntensity <- DT::renderDT({
+            req(Calibration_Validation())
+            Calibration_Validation()$intensity |>
+                DT::datatable(rownames = FALSE, options = list(pageLength = 40))
+        })
+
+        output$valRecovery <- DT::renderDT({
+            req(Calibration_Validation())
+            Calibration_Validation()$recovery |>
+                DT::datatable(rownames = FALSE, options = list(pageLength = 40))
+        })
+
+        output$valRecoveryScatter <- plotly::renderPlotly({
+            req(Calibration_Validation())
+            rec <- Calibration_Validation()$recovery
+            plotly::plot_ly(rec, x = ~Nominal_Concentration, y = ~Recovered_Concentration,
+                            type = "scatter", mode = "markers",
+                            color = ~Status, colors = c("Pass" = "#16a34a", "Review" = "#d97706", "Fail" = "#dc2626")) |>
+                plotly::layout(title = "Recovery: nominal vs recovered concentration (1:1 ideal)",
+                               xaxis = list(title = "Nominal concentration"),
+                               yaxis = list(title = "Recovered concentration"))
+        })
 
         # ---- Homologue Group Patterns tab ----
         output$sampleSelectionUIOverlay <- renderUI({

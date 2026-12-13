@@ -125,6 +125,335 @@ read_calibration_db <- function(path) {
     )
 }
 
+# Build the standards_df for create_calibration_db() from the current
+# Skyline_output (post RS-normalization / blank-subtraction). The frame must
+# carry the captured per-replicate RS_Area column (added by the Skyline_output
+# reactive when RS correction is applied): Area is already normalized there,
+# so Area_norm = Area and Area_raw is reconstructed as Area * RS_Area.
+# Refuses (stop) when RS is not applied, the RS_Area column is missing, or any
+# standard replicate has a missing/zero RS_Area.
+build_calibration_standards <- function(skyline_df, rs_applied = TRUE) {
+    if (!rs_applied) {
+        stop("Saving a reusable calibration requires RS correction (correctWithRS == \"Yes\").", call. = FALSE)
+    }
+    std <- skyline_df |>
+        dplyr::filter(Sample_Type == "Standard",
+                      !Molecule_List %in% c("IS", "RS"),
+                      Isotope_Label_Type == "Quan",
+                      Batch_Name != "NA")
+    if (nrow(std) == 0) {
+        stop("No standards found in the current file — nothing to save.", call. = FALSE)
+    }
+    if (!"RS_Area" %in% colnames(skyline_df)) {
+        stop("RS_Area was not captured in the current file — RS correction was not applied. Enable 'Correct with RS area' and press Proceed first.", call. = FALSE)
+    }
+
+    bad <- std |> dplyr::filter(is.na(RS_Area) | RS_Area <= 0)
+    if (nrow(bad) > 0) {
+        stop(sprintf(
+            "Cannot save calibration: %d standard replicate(s) have a missing or zero RS area (e.g. %s). RS normalization is required.",
+            nrow(bad), paste(utils::head(bad$Replicate_Name, 3), collapse = ", ")
+        ), call. = FALSE)
+    }
+
+    std <- std |>
+        dplyr::mutate(Area_raw = Area * RS_Area, Area_norm = Area)
+
+    # C-range the standard covers, derived from Quantification_Group
+    # (same logic as the go observer's CPs_standards pipeline).
+    if ("Quantification_Group" %in% colnames(std)) {
+        std <- std |>
+            dplyr::mutate(
+                C_range = stringr::str_extract_all(Quantification_Group, "\\d+"),
+                C_min = purrr::map_dbl(C_range, ~ if (length(.x) > 0) as.numeric(.x[1]) else NA_real_),
+                C_max = purrr::map_dbl(C_range, ~ if (length(.x) > 1) as.numeric(.x[2]) else if (length(.x) == 1) as.numeric(.x[1]) else NA_real_)
+            ) |>
+            dplyr::select(-C_range)
+    } else {
+        std <- std |> dplyr::mutate(C_min = NA_real_, C_max = NA_real_)
+    }
+
+    std |>
+        dplyr::select(
+            Batch_Name, Molecule, Molecule_List, Isotope_Label_Type,
+            Analyte_Concentration, Area_raw, RS_Area, Area_norm,
+            Replicate_Name, Sample_Dilution_Factor, Chromatogram_Precursor_MZ,
+            C_number, Cl_number, C_homologue, Cl_homologue, PCA, C_min, C_max
+        )
+}
+
+# Build the calibration_df (long, one row per Batch_Name x Molecule) from the
+# fitted CPs_standards frame. RF_included marks curves that passed the R^2
+# cutoff (RF > 0) and contribute to deconvolution.
+build_calibration_curve <- function(cps_standards, concentration_unit = "ng/mL") {
+    cps_standards |>
+        dplyr::ungroup() |>
+        dplyr::select(
+            Batch_Name, Molecule, Molecule_List,
+            RF, intercept, cal_rsquared, Sum_RF_group,
+            C_number, Cl_number, PCA, C_min, C_max
+        ) |>
+        dplyr::rename(
+            Intercept = intercept,
+            Cal_R2    = cal_rsquared
+        ) |>
+        dplyr::mutate(
+            RF_included = RF > 0,
+            Concentration_Unit = concentration_unit
+        ) |>
+        dplyr::select(
+            Batch_Name, Molecule, Molecule_List,
+            Intercept, RF, Cal_R2, Sum_RF_group, RF_included,
+            C_number, Cl_number, PCA, C_min, C_max, Concentration_Unit
+        )
+}
+
+# Build the metadata list for create_calibration_db().
+build_calibration_meta <- function(quanSum, blankSubtraction, rs_molecule,
+                                   rs_correction, quanti_unit,
+                                   n_standard_levels, n_molecules,
+                                   source_file = "unknown",
+                                   cpversion = "1.0") {
+    list(
+        schema_version    = cpquant_schema_version,
+        created_at        = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+        source_file       = source_file,
+        standard_types    = "Group Mixtures",
+        rs_molecule       = rs_molecule,
+        rs_correction     = rs_correction,
+        quanSum           = quanSum,
+        blank_subtraction = blankSubtraction,
+        quanti_unit       = quanti_unit,
+        n_standard_levels = n_standard_levels,
+        n_molecules       = n_molecules,
+        cpversion         = cpversion
+    )
+}
+
+# Build the deconvolution standard matrix from a stored calibration_curve.
+# Returns list(combined_standard = matrix [molecules x batches],
+#              sum_RF = tibble [1 x batches], molecules = character vector).
+# RF_included == FALSE rows keep RF = 0 (they stay in the matrix, not dropped).
+build_reuse_standard_matrix <- function(calibration_df) {
+    cal <- calibration_df |> dplyr::ungroup()
+    combined_standard <- cal |>
+        dplyr::select(Molecule, Batch_Name, RF) |>
+        tidyr::pivot_wider(names_from = Batch_Name, values_from = RF, values_fill = 0) |>
+        tibble::column_to_rownames(var = "Molecule") |>
+        as.matrix()
+    sum_RF <- cal |>
+        dplyr::select(Batch_Name, Sum_RF_group) |>
+        dplyr::distinct() |>
+        tidyr::pivot_wider(names_from = Batch_Name, values_from = Sum_RF_group, values_fill = 0)
+    list(
+        combined_standard = combined_standard,
+        sum_RF            = sum_RF,
+        molecules         = cal$Molecule |> unique() |> sort()
+    )
+}
+
+# Compatibility guards for reusing a stored calibration. Stops with a specific
+# message on area-scale (quanSum) mismatch or homologue-set mismatch.
+check_reuse_compatibility <- function(stored_meta, current_quanSum,
+                                      stored_molecules, current_molecules) {
+    stored_quanSum <- stored_meta$quanSum
+    if (is.null(stored_quanSum) || !identical(stored_quanSum, current_quanSum)) {
+        stop(sprintf(
+            "Calibration area-scale mismatch: the saved calibration was built with '%s' but the current run uses '%s'. Re-run with the same ion-summing mode.",
+            if (is.null(stored_quanSum)) "unknown" else stored_quanSum, current_quanSum
+        ), call. = FALSE)
+    }
+    missing_in_stored <- setdiff(current_molecules, stored_molecules)
+    extra_in_stored   <- setdiff(stored_molecules, current_molecules)
+    if (length(missing_in_stored) > 0 || length(extra_in_stored) > 0) {
+        stop(sprintf(
+            "Incompatible homologue set between the saved calibration and the current unknowns.\n  • In current but not in saved: %s\n  • In saved but not in current: %s",
+            if (length(missing_in_stored)) paste(missing_in_stored, collapse = ", ") else "(none)",
+            if (length(extra_in_stored)) paste(extra_in_stored, collapse = ", ") else "(none)"
+        ), call. = FALSE)
+    }
+    invisible(TRUE)
+}
+
+# ---- Validation of a stored calibration against a re-run standard (spec §7) ----
+# Status cutoffs: |pct_diff| <= 15% Pass, <= 30% Review, else Fail.
+# Recovery: 85-115% Pass, 70-130% Review, else Fail; resolving to a different
+# standard or deconv R2 < 0.9 caps the status at Review.
+cpquant_status_from_pct_diff <- function(pct_diff, pass = 15, review = 30) {
+    d <- abs(pct_diff)
+    if (is.na(d)) return("Fail")
+    if (d <= pass) "Pass" else if (d <= review) "Review" else "Fail"
+}
+
+# RF agreement: refit RF_new = sum of per-molecule slopes of
+# Area ~ Analyte_Concentration in the new file for each matched standard and
+# compare with the stored Sum_RF_group.
+build_validation_rf <- function(stored_calibration, new_standards) {
+    empty <- tibble::tibble(
+        Batch_Name = character(), RF_saved = numeric(), RF_new = numeric(),
+        RF_ratio = numeric(), RF_pct_diff = numeric(), Status = character()
+    )
+    matched <- intersect(unique(stored_calibration$Batch_Name), unique(new_standards$Batch_Name))
+    if (length(matched) == 0) return(empty)
+
+    rows <- list()
+    for (bn in matched) {
+        stored_rows <- stored_calibration |> dplyr::filter(Batch_Name == bn)
+        rf_saved <- stored_rows$Sum_RF_group[1]   # constant per standard
+        new_rows <- new_standards |> dplyr::filter(Batch_Name == bn)
+        common_mols <- intersect(stored_rows$Molecule, new_rows$Molecule)
+
+        rf_new <- 0
+        for (m in common_mols) {
+            sub <- new_rows |> dplyr::filter(Molecule == m)
+            if (nrow(sub) >= 2 && length(unique(sub$Analyte_Concentration)) >= 2) {
+                fit <- tryCatch(lm(Area ~ Analyte_Concentration, data = sub), error = function(e) NULL)
+                if (!is.null(fit)) {
+                    slope <- coef(fit)["Analyte_Concentration"]
+                    rf_new <- rf_new + max(slope, 0)   # same clamp as the app's RF fit
+                }
+            }
+        }
+
+        ratio <- if (rf_saved > 0) rf_new / rf_saved else NA_real_
+        pct <- if (rf_saved > 0) (rf_new - rf_saved) / rf_saved * 100 else NA_real_
+        rows[[length(rows) + 1]] <- tibble::tibble(
+            Batch_Name = bn, RF_saved = rf_saved, RF_new = rf_new,
+            RF_ratio = ratio, RF_pct_diff = pct,
+            Status = cpquant_status_from_pct_diff(pct)
+        )
+    }
+    dplyr::bind_rows(rows)
+}
+
+# Normalized-intensity agreement: per matched (standard, molecule, level),
+# Area_norm_new / Area_norm_saved and the % difference.
+build_validation_intensity <- function(stored_standards, new_standards) {
+    empty <- tibble::tibble(
+        Batch_Name = character(), Molecule = character(),
+        Analyte_Concentration = numeric(),
+        Area_norm_saved = numeric(), Area_norm_new = numeric(),
+        Intensity_ratio = numeric(), Intensity_pct_diff = numeric(),
+        Status = character()
+    )
+    stored <- stored_standards |>
+        dplyr::select(Batch_Name, Molecule, Analyte_Concentration, Area_norm_saved = Area_norm)
+    new <- new_standards |>
+        dplyr::select(Batch_Name, Molecule, Analyte_Concentration, Area_norm_new = Area)
+    joined <- stored |>
+        dplyr::inner_join(new, by = c("Batch_Name", "Molecule", "Analyte_Concentration"))
+    if (nrow(joined) == 0) return(empty)
+
+    joined <- joined |>
+        dplyr::mutate(
+            Intensity_ratio = dplyr::if_else(Area_norm_saved > 0, Area_norm_new / Area_norm_saved, NA_real_),
+            Intensity_pct_diff = dplyr::if_else(Area_norm_saved > 0, (Area_norm_new - Area_norm_saved) / Area_norm_saved * 100, NA_real_)
+        )
+    d <- abs(joined$Intensity_pct_diff)
+    joined$Status <- dplyr::case_when(
+        is.na(d) ~ "Fail",
+        d <= 15 ~ "Pass",
+        d <= 30 ~ "Review",
+        TRUE ~ "Fail"
+    )
+    joined
+}
+
+# Recovery: run each re-run standard replicate through perform_deconvolution
+# against the stored calibration matrix and compare the recovered concentration
+# (sum_Area / sum_deconv_RF) with the nominal Analyte_Concentration.
+build_validation_recovery <- function(stored_calibration, new_standards, dilution_factor = 1) {
+    empty <- tibble::tibble(
+        Batch_Name = character(), Replicate_Name = character(),
+        Nominal_Concentration = numeric(), Recovered_Concentration = numeric(),
+        Recovery_pct = numeric(), Resolved_Standard = character(),
+        Deconv_R2 = numeric(), Status = character()
+    )
+    matched <- intersect(unique(new_standards$Batch_Name), unique(stored_calibration$Batch_Name))
+    if (length(matched) == 0) return(empty)
+
+    mat <- build_reuse_standard_matrix(stored_calibration)
+    stored_molecules <- sort(unique(stored_calibration$Molecule))
+
+    fail_row <- function(bn, rn, nominal) {
+        tibble::tibble(
+            Batch_Name = bn, Replicate_Name = rn,
+            Nominal_Concentration = nominal, Recovered_Concentration = NA_real_,
+            Recovery_pct = NA_real_, Resolved_Standard = NA_character_,
+            Deconv_R2 = NA_real_, Status = "Fail"
+        )
+    }
+
+    rows <- list()
+    for (bn in matched) {
+        std_rows <- new_standards |> dplyr::filter(Batch_Name == bn)
+        for (rn in unique(std_rows$Replicate_Name)) {
+            rep_rows <- std_rows |> dplyr::filter(Replicate_Name == rn)
+            nominal <- mean(rep_rows$Analyte_Concentration)
+
+            # Pad to the full stored molecule set (missing molecules = 0 area).
+            full <- tibble::tibble(Molecule = stored_molecules) |>
+                dplyr::left_join(rep_rows |> dplyr::select(Molecule, Area) |> dplyr::distinct(), by = "Molecule") |>
+                dplyr::mutate(Area = tidyr::replace_na(Area, 0))
+            total <- sum(full$Area)
+            if (total <= 0) {
+                rows[[length(rows) + 1]] <- fail_row(bn, rn, nominal)
+                next
+            }
+            full$Relative_Area <- full$Area / total
+
+            res <- tryCatch(
+                suppressMessages(perform_deconvolution(
+                    dplyr::select(full, Relative_Area),
+                    mat$combined_standard, mat$sum_RF,
+                    sample_name = paste0(bn, "_", rn),
+                    sample_molecules = full$Molecule
+                )),
+                error = function(e) NULL
+            )
+            if (is.null(res) || !(res$sum_deconv_RF > 0) || is.na(nominal) || nominal <= 0) {
+                rows[[length(rows) + 1]] <- fail_row(bn, rn, nominal)
+                next
+            }
+
+            conc <- total / res$sum_deconv_RF * dilution_factor
+            recovery <- conc / nominal * 100
+            resolved <- names(which.max(res$deconv_coef))
+            r2 <- res$deconv_rsquared
+
+            status <- if (recovery >= 85 && recovery <= 115) "Pass"
+            else if (recovery >= 70 && recovery <= 130) "Review"
+            else "Fail"
+            if ((resolved != bn || r2 < 0.9) && status == "Pass") status <- "Review"
+
+            rows[[length(rows) + 1]] <- tibble::tibble(
+                Batch_Name = bn, Replicate_Name = rn,
+                Nominal_Concentration = nominal, Recovered_Concentration = conc,
+                Recovery_pct = recovery, Resolved_Standard = resolved,
+                Deconv_R2 = r2, Status = status
+            )
+        }
+    }
+    dplyr::bind_rows(rows)
+}
+
+# One-line verdict for a validation frame: n_pass / n_total and worst status.
+summarize_validation_verdict <- function(frame) {
+    status <- frame$Status
+    n_total <- length(status)
+    n_pass <- sum(status == "Pass")
+    n_review <- sum(status == "Review")
+    n_fail <- sum(status == "Fail")
+    worst <- if (n_total == 0) "No data"
+    else if (n_fail > 0) "Fail"
+    else if (n_review > 0) "Review"
+    else "Pass"
+    tibble::tibble(
+        n_pass = n_pass, n_review = n_review, n_fail = n_fail,
+        n_total = n_total, worst_status = worst
+    )
+}
+
 # =========================================================
 # Helper UI builders
 # =========================================================

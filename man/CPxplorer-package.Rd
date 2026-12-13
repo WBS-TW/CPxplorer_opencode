@@ -13,6 +13,7 @@ Generates list of ions of selected PCAs and analogues for mass spectrometric ana
 
 Authors:
 \itemize{
+  \item Thanh Wang \email{thanh.wang@liu.se} (\href{https://orcid.org/0000-0002-5729-1908}{ORCID})
   \item Idoia Beloqui Ezquer \email{idoia.beloqui.ezquer@liu.se}
 }
 

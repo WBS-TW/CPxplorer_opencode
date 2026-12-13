@@ -6,9 +6,6 @@
 \usage{
 CPquant(...)
 }
-\arguments{
-\item{...}{}
-}
 \description{
 CPquant: Shiny CPs Quantification for Skyline Output
 }
