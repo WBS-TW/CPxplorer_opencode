@@ -948,13 +948,14 @@ CPquant <- function(...){
                 deconvolution <- tryCatch({
 
                     combined_sample |>
-                        dplyr::mutate(result = purrr::map(
+                        dplyr::mutate(result = purrr::map2(
                             data,
+                            Replicate_Name,
                             ~ perform_deconvolution(
                                 dplyr::select(.x, Relative_Area),
                                 combined_standard,
                                 CPs_standards_sum_RF,
-                                sample_name = .x$Replicate_Name[[1]],
+                                sample_name = .y,
                                 sample_molecules = .x$Molecule
                             )
                         )) |>
