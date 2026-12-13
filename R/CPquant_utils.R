@@ -1489,9 +1489,6 @@ perform_deconvolution <- function(df, combined_standard, CPs_standards_sum_RF,
 
     df_matrix <- as.matrix(df)
 
-    message(paste("df_matrix dimensions:", paste(dim(df_matrix), collapse = " x ")))
-    message(paste("combined_standard dimensions:", paste(dim(combined_standard), collapse = " x ")))
-
     # For messages
     sample_label <- if (is.na(sample_name)) "<unknown sample>" else sample_name
 

@@ -1417,7 +1417,6 @@ CPquant <- function(...){
         if (!interactive()) {
             session$onSessionEnded(function() {
                 stopApp()
-                q("no")
             })
         }
     }

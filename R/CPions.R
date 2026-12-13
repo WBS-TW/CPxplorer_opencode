@@ -237,7 +237,6 @@ server = function(input, output, session) {
     if(!interactive()) {
         session$onSessionEnded(function() {
             stopApp()
-            q("no")
         })
     }
 
@@ -654,7 +653,7 @@ if(input$skylineoutput == "mz"){ #Removed  skylineoutput==IonFormula since not c
             strategy = input$skyline_strategy,
             preferred_qual_n = as.integer(input$skyline_qual_n)
         )
-    } else if (input$QuantIon == "Interference-filtered" & input$skyline_mode == "advanced") {
+    } else if (input$QuantIon == "Interference-filtered" && input$skyline_mode == "advanced") {
 
         if (is.null(CP_allions_compl2())) {
             shiny::showModal(shiny::modalDialog(
@@ -673,7 +672,7 @@ if(input$skylineoutput == "mz"){ #Removed  skylineoutput==IonFormula since not c
                 preferred_qual_n = as.integer(input$skyline_qual_n)
             )
         }
-    } else if (input$QuantIon == "Interference-filtered" & input$skyline_mode == "normal") {
+    } else if (input$QuantIon == "Interference-filtered" && input$skyline_mode == "normal") {
 
         if (is.null(CP_allions_compl2())) {
             shiny::showModal(shiny::modalDialog(
