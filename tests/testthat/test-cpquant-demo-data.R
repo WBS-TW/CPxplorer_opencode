@@ -249,3 +249,60 @@ test_that("Saved calibration dynamically recomputes from Standards_Data when RS 
     expect_equal(loaded_rs$standards$RF, standards_rs_direct$RF, tolerance = 1e-6)
     expect_false(isTRUE(all.equal(loaded_rs$standards$RF, standards_no_rs$RF)))
 })
+
+test_that("CPquant Shiny server runs with saved calibration curve and populates Calibration RF Check QA/QC", {
+    skip_if_not_installed("shiny")
+
+    demo_path <- cpquant_demo_path("GC")
+    df <- cpquant_demo_base_df("GC")
+    standards <- CPxplorer:::prepare_cpquant_standards(df, min_rsquared = 0.9)
+
+    tmp_cal <- tempfile(fileext = ".xlsx")
+    on.exit(unlink(tmp_cal), add = TRUE)
+
+    CPxplorer:::write_cpquant_calibration_xlsx(
+        path = tmp_cal,
+        standards_tbl = standards,
+        raw_standards_df = dplyr::filter(df, Sample_Type == "Standard"),
+        metadata = list(
+            standardTypes = "Group Mixtures",
+            quanSum = "Quan only",
+            blankSubtraction = "No",
+            correctWithRS = "No",
+            chooseRS = "",
+            removeRsquared = 0.9,
+            quanUnit = "ng/uL"
+        )
+    )
+
+    app_obj <- CPquant()
+    shiny::testServer(app_obj$serverFuncSource(), {
+        session$setInputs(
+            fileInput = list(datapath = demo_path, name = basename(demo_path)),
+            quanUnit = "ng/uL",
+            quanSum = "Quan only",
+            blankSubtraction = "No",
+            correctWithRS = "No",
+            calculateRecovery = "No",
+            calculateMDL = "No",
+            standardTypes = "Group Mixtures",
+            calibrationSource = "Upload saved calibration (.xlsx)",
+            calibrationFile = list(datapath = tmp_cal, name = basename(tmp_cal)),
+            removeSamples = character(0),
+            removeRsquared = 0.9,
+            go = 1
+        )
+
+        session$flushReact()
+
+        expect_true(!is.null(Samples_Concentration()))
+        expect_gt(nrow(Samples_Concentration()), 0)
+        expect_true(!is.null(Calibration_RF_QC()))
+        expect_gt(nrow(Calibration_RF_QC()$batch_qc), 0)
+        expect_gt(nrow(Calibration_RF_QC()$homologue_qc), 0)
+        expect_true(!is.null(output$CalibrationIncluded))
+        expect_true(!is.null(output$CalibrationRemoved))
+        expect_true(!is.null(output$table_cal_rf_batch_qc))
+        expect_true(!is.null(output$table_cal_rf_homologue_qc))
+    })
+})

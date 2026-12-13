@@ -64,6 +64,17 @@ CPquant <- function(...){
                                             label = "Types of standards",
                                             choices = c("Group Mixtures"),
                                             selected = "Group Mixtures"),
+                        shiny::radioButtons("calibrationSource",
+                                            label = "Calibration curve source",
+                                            choices = c("From Skyline file",
+                                                        "Upload saved calibration (.xlsx)"),
+                                            selected = "From Skyline file"),
+                        shiny::conditionalPanel(
+                            condition = "input.calibrationSource == 'Upload saved calibration (.xlsx)'",
+                            shiny::fileInput("calibrationFile",
+                                             "Import saved calibration (.xlsx)",
+                                             accept = c("xlsx", ".xlsx"))
+                        ),
                         shiny::tags$div(
                             title = "Wait until import file is fully loaded before pressing!",
                             shiny::actionButton('go', 'Proceed', width = "100%")
@@ -110,6 +121,8 @@ CPquant <- function(...){
                 shiny::conditionalPanel(
                     condition = "input.navSummary == 'Included Standards'",
                     shiny::tags$h3("Standards included in calibration curves"),
+                    shiny::downloadButton("downloadCalibration", "Save Calibration Curve (.xlsx)"),
+                    shiny::tags$br(), shiny::tags$br(),
                     DT::DTOutput("CalibrationIncluded")
                 ),
                 shiny::conditionalPanel(
@@ -195,6 +208,7 @@ CPquant <- function(...){
                         choices = c(
                             "Recovery and MDL",
                             "Calibration Validation",
+                            "Calibration RF Check",
                             "Isotope Similarity Heatmap",
                             "Isotope QC Summary",
                             "Isotope Pattern Overlay"
@@ -219,6 +233,14 @@ CPquant <- function(...){
                     shiny::conditionalPanel(
                         condition = "input.navQAQC == 'Calibration Validation'",
                         shiny::uiOutput("calValidationUI")
+                    ),
+                    shiny::conditionalPanel(
+                        condition = "input.navQAQC == 'Calibration RF Check'",
+                        shiny::tags$h3("Batch QC — saved calibration RF vs current run"),
+                        DT::DTOutput("table_cal_rf_batch_qc"),
+                        shiny::tags$br(),
+                        shiny::tags$h3("Homologue QC — saved calibration RF vs current run"),
+                        DT::DTOutput("table_cal_rf_homologue_qc")
                     ),
                     shiny::conditionalPanel(
                         condition = "input.navQAQC == 'Isotope QC Summary'",
@@ -399,6 +421,7 @@ CPquant <- function(...){
         Isotope_QC <- reactiveVal(NULL)
         fittedCal <- reactiveVal(NULL)          # fitted CPs_standards from the last Proceed (refit path)
         Calibration_Validation <- reactiveVal(NULL)  # validation frames when reusing a stored calibration
+        Calibration_RF_QC <- reactiveVal(NULL)       # XLSX saved-calibration RF check (batch + homologue)
 
         # ---- Raw table & plot (reflect auto removal) ----
         output$table_Skyline_output <- DT::renderDT({
@@ -484,9 +507,50 @@ CPquant <- function(...){
             progress$set(value = 0.2, detail = "Preparing standards data")
 
             if (input$standardTypes == "Group Mixtures") {
-                use_prev <- identical(input$usePrevStd, TRUE)
+                using_xlsx <- identical(input$calibrationSource, "Upload saved calibration (.xlsx)")
+                use_prev <- identical(input$usePrevStd, TRUE) && !using_xlsx  # XLSX source takes precedence
 
-                if (use_prev) {
+                if (using_xlsx) {
+                    # ---- Load a saved XLSX calibration ----
+                    if (is.null(input$calibrationFile) || is.null(input$calibrationFile$datapath)) {
+                        showModal(modalDialog(
+                            title = "Missing saved calibration file",
+                            "Please upload a saved calibration (.xlsx) file or switch 'Calibration curve source' to 'From Skyline file'.",
+                            easyClose = TRUE, footer = modalButton("OK")
+                        ))
+                        return()
+                    }
+                    loaded_cal <- tryCatch({
+                        read_cpquant_calibration_xlsx(
+                            path = input$calibrationFile$datapath,
+                            min_rsquared = removeRsquared(),
+                            quan_sum = input$quanSum,
+                            correct_with_rs = input$correctWithRS,
+                            choose_rs = input$chooseRS,
+                            standard_types = input$standardTypes
+                        )
+                    }, error = function(e) {
+                        showModal(modalDialog(
+                            title = "Error loading saved calibration file",
+                            tagList(p("Could not load the uploaded calibration (.xlsx) file."),
+                                    p("Details:"), tags$pre(conditionMessage(e))),
+                            easyClose = TRUE, footer = modalButton("OK")
+                        ))
+                        NULL
+                    })
+                    if (is.null(loaded_cal)) {
+                        return()
+                    }
+                    CPs_standards <- loaded_cal$standards
+                    raw_standards_for_export <- if (nrow(loaded_cal$raw_standards) > 0) {
+                        loaded_cal$raw_standards
+                    } else {
+                        Skyline_output_filt |>
+                            dplyr::filter(Sample_Type == "Standard",
+                                          !Replicate_Name %in% input$removeSamples)
+                    }
+                    fittedCal(CPs_standards)
+                } else if (use_prev) {
                     # ---- Reuse a stored calibration (guards first) ----
                     if (input$correctWithRS != "Yes") {
                         showModal(modalDialog(
@@ -572,6 +636,50 @@ CPquant <- function(...){
                 fittedCal(CPs_standards)
                 }
 
+                # ---- Calibration RF QC (XLSX saved-calibration check; populated for XLSX + refit paths) ----
+                if (exists("CPs_standards", inherits = FALSE) && !is.null(CPs_standards)) {
+                    cal_rf_qc <- tryCatch(
+                        compare_calibration_rf_qc(CPs_standards, Skyline_output_filt),
+                        error = function(e) NULL
+                    )
+                    Calibration_RF_QC(cal_rf_qc)
+                } else {
+                    Calibration_RF_QC(NULL)
+                }
+
+                # ---- XLSX export (available for XLSX + refit paths where CPs_standards is set) ----
+                if (exists("CPs_standards", inherits = FALSE) && !is.null(CPs_standards)) {
+                    output$downloadCalibration <- shiny::downloadHandler(
+                        filename = function() {
+                            paste("CPquant_Calibration_", Sys.Date(), ".xlsx", sep = "")
+                        },
+                        content = function(file) {
+                            raw_std <- if (exists("raw_standards_for_export", inherits = FALSE) && !is.null(raw_standards_for_export)) {
+                                raw_standards_for_export
+                            } else {
+                                Skyline_output_filt |>
+                                    dplyr::filter(Sample_Type == "Standard",
+                                                  !Replicate_Name %in% input$removeSamples)
+                            }
+                            write_cpquant_calibration_xlsx(
+                                path = file,
+                                standards_tbl = CPs_standards,
+                                raw_standards_df = raw_std,
+                                metadata = list(
+                                    created_date = as.character(Sys.Date()),
+                                    standardTypes = input$standardTypes,
+                                    quanSum = input$quanSum,
+                                    blankSubtraction = input$blankSubtraction,
+                                    correctWithRS = input$correctWithRS,
+                                    chooseRS = if (identical(input$correctWithRS, "Yes") && !is.null(input$chooseRS)) input$chooseRS else "",
+                                    removeRsquared = removeRsquared(),
+                                    quanUnit = quantUnit()
+                                )
+                            )
+                        }
+                    )
+                }
+
                 progress$set(value = 0.6, detail = "Preparing sample data")
 
                 CPs_samples <- Skyline_output_filt |>
@@ -639,6 +747,13 @@ CPquant <- function(...){
                             dplyr::filter(RF_included == FALSE) |>
                             dplyr::select(Batch_Name, Molecule, Molecule_List, RF, Intercept, Cal_R2, Sum_RF_group) |>
                             DT::datatable(options = list(pageLength = 40))
+                    } else if (using_xlsx) {
+                        # XLSX path: standards have no fitted `models` column; show excluded rows directly
+                        CPs_standards |>
+                            dplyr::filter(RF <= 0) |>
+                            dplyr::select(Batch_Name, Molecule, Quantification_Group, RF, intercept, cal_rsquared) |>
+                            dplyr::mutate(across(where(is.numeric), ~ signif(.x, digits = 4))) |>
+                            DT::datatable(options = list(pageLength = 40))
                     } else {
                         CPs_standards |>
                             dplyr::filter(RF <= 0) |>
@@ -650,6 +765,75 @@ CPquant <- function(...){
                             dplyr::mutate(across(where(is.numeric), ~ signif(.x, digits = 4))) |>
                             DT::datatable(options = list(pageLength = 40))
                     }
+                })
+
+                # ---- XLSX saved-calibration RF QC tables ----
+                output$table_cal_rf_batch_qc <- DT::renderDT({
+                    shiny::req(Calibration_RF_QC())
+                    Calibration_RF_QC()$batch_qc |>
+                        dplyr::mutate(
+                            Sum_RF_saved = signif(Sum_RF_saved, 5),
+                            Sum_RF_current = signif(Sum_RF_current, 5),
+                            RF_ratio = round(RF_ratio, 3),
+                            pct_diff = round(pct_diff, 1)
+                        ) |>
+                        DT::datatable(
+                            filter = "top",
+                            extensions = c("Buttons", "Scroller"),
+                            options = list(
+                                scrollY = 300, scrollX = 500, deferRender = TRUE, scroller = TRUE,
+                                buttons = list(
+                                    list(extend = "excel", filename = "Calibration_RF_Batch_QC", title = NULL,
+                                         exportOptions = list(modifier = list(page = "all"))),
+                                    list(extend = "csv", filename = "Calibration_RF_Batch_QC", title = NULL,
+                                         exportOptions = list(modifier = list(page = "all")))
+                                ),
+                                dom = "lBfrtip"
+                            ),
+                            rownames = FALSE
+                        ) |>
+                        DT::formatStyle(
+                            "qc_flag",
+                            backgroundColor = DT::styleEqual(
+                                c("Pass", "Review", "Fail", "No signal"),
+                                c("#d1e7dd", "#fff3cd", "#f8d7da", "#e2e3e5")
+                            ),
+                            fontWeight = "600"
+                        )
+                })
+
+                output$table_cal_rf_homologue_qc <- DT::renderDT({
+                    shiny::req(Calibration_RF_QC())
+                    Calibration_RF_QC()$homologue_qc |>
+                        dplyr::mutate(
+                            RF_saved = signif(RF_saved, 5),
+                            RF_current = signif(RF_current, 5),
+                            RF_ratio = round(RF_ratio, 3),
+                            pct_diff = round(pct_diff, 1)
+                        ) |>
+                        DT::datatable(
+                            filter = "top",
+                            extensions = c("Buttons", "Scroller"),
+                            options = list(
+                                scrollY = 500, scrollX = 500, deferRender = TRUE, scroller = TRUE,
+                                buttons = list(
+                                    list(extend = "excel", filename = "Calibration_RF_Homologue_QC", title = NULL,
+                                         exportOptions = list(modifier = list(page = "all"))),
+                                    list(extend = "csv", filename = "Calibration_RF_Homologue_QC", title = NULL,
+                                         exportOptions = list(modifier = list(page = "all")))
+                                ),
+                                dom = "lBfrtip"
+                            ),
+                            rownames = FALSE
+                        ) |>
+                        DT::formatStyle(
+                            "qc_flag",
+                            backgroundColor = DT::styleEqual(
+                                c("Pass", "Review", "Fail", "No signal"),
+                                c("#d1e7dd", "#fff3cd", "#f8d7da", "#e2e3e5")
+                            ),
+                            fontWeight = "600"
+                        )
                 })
 
                 ###### Plots: Quan/Qual ratios ######
