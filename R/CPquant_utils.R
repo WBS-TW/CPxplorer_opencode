@@ -531,7 +531,7 @@ create_calibration_db <- function(path, standards_df, calibration_df, meta) {
 # returns list(standards, calibration, metadata, schema_version).
 read_calibration_db <- function(path) {
     stopifnot(is.character(path), length(path) == 1, file.exists(path))
-    con <- RSQLite::dbConnect(RSQLite::SQLite(), path)
+    con <- RSQLite::dbConnect(RSQLite::SQLite(), path, flags = 1L)  # SQLITE_OPEN_READONLY
     on.exit(RSQLite::dbDisconnect(con), add = TRUE)
 
     standards   <- RSQLite::dbReadTable(con, "standards")
