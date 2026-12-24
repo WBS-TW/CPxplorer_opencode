@@ -18,13 +18,17 @@ not know how to manually install and use it**. For them, installing must be
   package dependencies, and CPxplorer itself. No internet required at install
   or run time.
 - No RStudio and no need to type R commands for the end user; no manual
-  package installation. (A console window stays open while an app runs — it
-  is the stop button and the error display, see Launcher.)
+  package installation. No console window: the launcher `.exe` runs the
+  server hidden and shows plain-language error dialogs (see Launcher).
 - No administrator rights required for install or use.
-- Double-clicking a Start Menu / Desktop shortcut opens the app in the default
-  browser on `127.0.0.1` only (localhost, no network exposure).
-- Closing the browser tab / window stops the app (already true: both apps call
-  `stopApp()` on session end when non-interactive).
+- Double-clicking a Start Menu / Desktop shortcut (`CPions.exe` /
+  `CPquant.exe`) opens the app in a **standalone browser window** on
+  `127.0.0.1` only (localhost, no network exposure): an Edge/Chrome
+  `--app` window with its own title and no tabs or address bar. Falls back
+  to the default browser if neither Edge nor Chrome is installed.
+- Closing the standalone window stops the app (the launcher kills the
+  server it started; closing a default-browser tab also ends the Shiny
+  session, which calls `stopApp()` when non-interactive).
 - Uninstaller removes the whole installation cleanly.
 
 ## Non-goals
@@ -94,25 +98,43 @@ not know how to manually install and use it**. For them, installing must be
                 #   at build time, from CRAN Windows binaries)
   app\
     launch.R    # the only R code the user ever runs
-  CPions.bat    # calls R\bin\Rscript.exe with app\launch.R --args CPions
-  CPquant.bat   # same, --args CPquant
+  CPions.exe    # native launcher (C#/.NET Framework, compiled at build time);
+                #   starts the server hidden, opens a standalone browser window
+  CPquant.exe   # same binary source, app name taken from the exe file name
   README.txt    # plain-language: what to click, how to stop, where downloads go
 ```
 
-### Launcher (`app/launch.R`)
+> **Change 2026-12-24 (owner):** supersedes the `.bat` + default-browser-tab
+> design below. The launcher is now a real `.exe`; `launch.R` never opens a
+> browser itself (`launch.browser = FALSE`).
 
-- Takes one argument: `CPions` or `CPquant`.
-- Sets `.libPaths()` to the bundled `library\` first, then loads `CPxplorer`
-  with `library()` (never `devtools::load_all()` — that was only for tests).
-- Picks a free localhost port (probe a small range, e.g. 8765–8784, instead of
-  hard-coding one so two apps can run at once).
-- Calls `shiny::runApp(CPions(), host = "127.0.0.1", port = <free>,
-  launch.browser = TRUE)`.
-- On any load/start error: writes a log to the install directory
-  (`app\launch-error.log`) and shows a plain-language message box instead of
-  failing silently. The console window stays open while the app runs, with a
-  one-line banner: "CPions is open in your browser. Close this window to stop
-  it." Closing the console stops the server.
+### Launcher (`app/launch.R` + native `CPions.exe`/`CPquant.exe`)
+
+- The native launcher (single C# source, `build/installer/AppLauncher.cs`,
+  compiled with the built-in `csc.exe` — no .NET SDK needed) determines the
+  app from its own file name, finds a free localhost port (8765–8784), and
+  starts the server hidden:
+  `R\bin\R.exe --vanilla --slave -f app\launch.R --args <App> <port>` with
+  `CPXPLORER_HOME` set to the install root. (`Rscript.exe -f` crashes with
+  0xC0000005 on R 4.6.1 — verified 2026-12-24 — so `R.exe` is required.)
+  Server stdout/stderr go to `app\launch.log`.
+- It polls `http://127.0.0.1:<port>/` until HTTP 200 with the app's
+  `<title>`, then opens a standalone window: Edge or Chrome
+  `--app=<url> --user-data-dir=<install>\app\browser-profile-<App>`
+  (dedicated profile so the window is a separate process whose exit the
+  launcher can wait on), falling back to the default browser. When the
+  window closes, the launcher kills the server process tree and exits.
+  `--smoke` skips the browser (used by the build smoke test).
+  On server failure it shows a plain-language message box naming
+  `app\launch.log` and exits non-zero — never a silent death.
+- `launch.R` takes `CPions|CPquant` plus an optional explicit port
+  (falling back to its own free-port probe). It sets `.libPaths()` to the
+  bundled `library\` plus only R's base `.Library` (no user/site library
+  can leak in), loads `CPxplorer` with `library()` (never
+  `devtools::load_all()`), and calls
+  `shiny::runApp(<App>(), host = "127.0.0.1", port = <port>,
+  launch.browser = FALSE)`. On error it writes `app\launch-error.log`
+  and exits non-zero.
 - Firewall: binding to `127.0.0.1` only, so Windows Firewall must not prompt.
 
 ### Slimming the package (build-time only)
@@ -180,16 +202,18 @@ done by reading the design as a fresh builder. Findings sorted:
   (verified by HTTP probe), no Rtools/system libs needed, per-user install
   (non-technical users on shared PCs), demo-data slimming.
 - **Minor — settled here as my calls:**
-  - Visible console window while an app runs (stop mechanism + visible
-    errors); the goal is no need to type R commands, not an invisible process.
+  - Superseded 2026-12-24 by the owner's standalone-`.exe` requirement:
+    hidden server, standalone `--app` browser window, error dialogs.
+    (Originally: visible console window while an app runs.)
   - First build pins the R 4.6.x actually installed on the build machine
     (currently 4.6.1); the build script refuses any other minor version.
     Bump to 4.6.2 once it is installed and freshly verified on the build
     machine. Packages are installed fresh from CRAN into the staging
     library — never copied from the build machine's dev library.
-  - Launchers use `Rscript.exe --vanilla` with `.libPaths()` restricted to
-    the bundled `library\`, so a user's own R / personal library cannot leak
-    in. The console is not hidden.
+  - Launchers use `R.exe --vanilla --slave` (not `Rscript.exe -f`, which
+    crashes on R 4.6.1) with `.libPaths()` restricted to the bundled
+    `library\` + base `.Library`, so a user's own R / personal library
+    cannot leak in.
   - No lockfile for v1 (see Theirs #5).
 - **Theirs:** items 1–5 below.
 
