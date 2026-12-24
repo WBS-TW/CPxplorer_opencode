@@ -62,7 +62,7 @@
 Run: `& "C:\Program Files\R\R-4.6.1\bin\R.exe" --vanilla --slave -f build\installer\test-launch.R` (NOT `Rscript.exe -f` — crashes on R 4.6.1.)
 Expected: FAIL — `launch.R` does not exist.
 
-- [ ] **Step 3: Implement `build/installer/launch.R`** with the interfaces above. `find_free_port()` probes with `tryCatch(socketConnection(host = "127.0.0.1", port = p, server = TRUE, blocking = FALSE, open = "r+b"), error = function(e) NULL)` and closes any successfully opened probe connection.
+- [ ] **Step 3: Implement `build/installer/launch.R`** with the interfaces above. `find_free_port()` uses a client-connect probe (`server = FALSE, blocking = FALSE, open = "r"`): connection refused = free, accepted = occupied (close it and try the next). A `server = TRUE` probe blocks waiting for a client even with `open = "rb"` (verified on R 4.6.1).
 
 - [ ] **Step 4: Run the test to verify it passes**
 
