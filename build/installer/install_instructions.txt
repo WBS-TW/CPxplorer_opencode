@@ -1,0 +1,67 @@
+CPxplorer for Windows - Installation Instructions
+==================================================
+
+CPxplorer includes two tools:
+
+  CPions  - make lists of ions (mass patterns) for chlorinated paraffins
+            and related compounds.
+  CPquant - quantify chlorinated paraffins from Skyline Excel reports.
+
+Requirements
+------------
+
+Before installing, please check that your computer meets these needs:
+
+  * Windows 10 or Windows 11, 64-bit (x64) only.
+    Windows 32-bit and older versions are not supported.
+  * A web browser. Microsoft Edge or Google Chrome is recommended:
+    CPxplorer opens in its own standalone browser window when one of
+    these is available. If neither is installed, the app opens in
+    your default browser instead, which also works.
+  * No R, RStudio, or any other software needs to be installed first.
+    Everything CPxplorer needs is included in the installer file.
+  * No internet connection is needed to install or to use CPxplorer
+    once it is installed. (Internet is only needed to download the
+    installer file itself.)
+  * Administrator rights are not needed. CPxplorer installs for the
+    current user only.
+
+Installing
+----------
+
+1. Save this file and CPxplorer-1.0-Windows-Setup.exe in the same
+   folder (for example, your Downloads folder).
+2. Double-click CPxplorer-1.0-Windows-Setup.exe.
+3. If Windows shows a blue "Windows protected your PC" message,
+   click "More info" and then "Run anyway". This program is not
+   code-signed yet, so Windows warns about it, but the file is safe.
+4. Follow the on-screen steps and click Install. The installation
+   takes a few minutes because CPxplorer includes its own copy of R
+   and all required packages.
+5. When the installer finishes, click Finish.
+
+Using CPxplorer
+---------------
+
+1. Find CPions or CPquant in the Start menu (under "CPxplorer").
+2. Double-click it. A window with the app opens by itself. Please
+   wait a few seconds the first time: the app is starting.
+3. Work in the window as usual. Files you download go to wherever
+   your browser normally saves downloads.
+4. To stop an app, close its window. Nothing else needs to be done.
+   You can open CPions and CPquant at the same time.
+
+Do not move or rename the CPxplorer folder, and do not delete files
+inside it: the apps need everything in there to work.
+
+Uninstalling
+------------
+
+Start menu > CPxplorer > Uninstall CPxplorer, or Windows Settings >
+Apps > Installed apps > CPxplorer > Uninstall.
+
+Problems?
+---------
+
+If an app window does not open, look in the CPxplorer folder for
+app\launch.log and app\launch-error.log and send them to support.

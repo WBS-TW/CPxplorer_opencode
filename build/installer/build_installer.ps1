@@ -383,5 +383,8 @@ $setupExe = Join-Path $DistDir "CPxplorer-1.0-Windows-Setup.exe"
 if (-not (Test-Path $setupExe)) {
     Stop-Build "Installer not produced at $setupExe"
 }
+# Ship the installation instructions next to the installer so users see
+# them before installing (the installed tree carries README.txt instead).
+Copy-Item "$PSScriptRoot\install_instructions.txt" $DistDir -Force
 Write-Host "Installer: $setupExe ($([math]::Round((Get-Item $setupExe).Length / 1MB, 1)) MB)"
 Write-Host "Build complete."
