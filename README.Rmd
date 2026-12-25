@@ -37,14 +37,28 @@ Detailed instructions on the quantifiation workflow can be found in the file: __
   
   
 ### Installation
-  
+
+#### Standalone Windows installer (no R needed)
+
+On Windows 10 or 11 (64-bit only), download
+`CPxplorer-1.0-Windows-Setup.exe` from the
+[GitHub Releases page](https://github.com/WBS-TW/CPxplorer/releases) and
+double-click it. The installer does not require administrator rights and
+bundles R and all package dependencies, so no internet connection is needed
+once it has been downloaded.
+
+The installer is not code-signed, so Windows SmartScreen may warn on first
+launch: choose **More info → Run anyway**. After installing, launch CPions
+or CPquant from the Start Menu; the app opens in its own browser window.
+Closing the window stops the app.
+
 <!-- You can install the released version of CPxplorer from [CRAN](https://CRAN.R-project.org) with: -->
 
 <!-- ``` r -->
 <!-- install.packages("CPxplorer") -->
 <!-- ``` -->
-  
-Example files and raw data can be found here: https://zenodo.org/records/19428486  
+
+Example files and raw data can be found here: https://zenodo.org/records/19428486
 
 
 To install this R package directly from Github:  
