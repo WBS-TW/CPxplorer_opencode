@@ -36,9 +36,16 @@ if ([string]::IsNullOrEmpty($WorkDir)) { $WorkDir = Join-Path $PSScriptRoot "sta
 if ([string]::IsNullOrEmpty($DistDir)) { $DistDir = Join-Path $RepoRoot "dist" }
 $WorkDir = [System.IO.Path]::GetFullPath($WorkDir)
 $RHome = [System.IO.Path]::GetFullPath($RHome)
-if ($WorkDir -match '^[A-Z]:\\?$' -or $WorkDir -eq $RepoRoot `
-    -or (Test-PathEqualOrUnder $WorkDir $RHome) -or (Test-PathEqualOrUnder $RHome $WorkDir)) {
-    Stop-Build "Unsafe -WorkDir '$WorkDir' (must not be the repo root, a drive root, or overlap with -RHome '$RHome')"
+# The staging tree is deleted recursively below, so -WorkDir must be a
+# subdirectory of this script's folder or of %TEMP% -- never the repo,
+# its parent, a drive root, or anything overlapping -RHome.
+$allowedRoots = @($PSScriptRoot, $env:TEMP) | Where-Object { $_ }
+$workDirAllowed = @($allowedRoots | Where-Object {
+    $WorkDir -ine $_.TrimEnd('\') -and (Test-PathEqualOrUnder $WorkDir $_)
+}).Count -gt 0
+if (-not $workDirAllowed -or (Test-PathEqualOrUnder $WorkDir $RHome) `
+    -or (Test-PathEqualOrUnder $RHome $WorkDir)) {
+    Stop-Build "Unsafe -WorkDir '$WorkDir' (must be strictly under '$PSScriptRoot' or '$env:TEMP', and must not overlap -RHome '$RHome')"
 }
 if (-not (Test-Path (Join-Path $RHome "bin\R.exe"))) {
     Stop-Build "R.exe not found under -RHome '$RHome'"
@@ -73,6 +80,9 @@ foreach ($line in $descLines) {
         } else { break }
     }
 }
+# Strip version constraints first: "pkg (>= 1.0, < 2.0)" contains a comma
+# that would otherwise be mistaken for a package separator.
+$importText = $importText -replace '\([^)]*\)', ''
 $imports = @($importText -split ',' | ForEach-Object {
     ($_.Trim() -split '\s+')[0]
 } | Where-Object { $_ -ne "" })
@@ -99,9 +109,36 @@ Write-Host "Compiling native launchers..."
 if ($LASTEXITCODE -ne 0) { Stop-Build "Launcher compilation failed" }
 
 # --- Fresh CRAN binary installs into the staging library -------------------
+# Downloads go through curl.exe, not R's download.file(): on this build
+# machine R's embedded libcurl is throttled to ~20 KB/s (and wininet
+# hangs), while curl.exe/.NET fetch the same files at ~900 KB/s. Stage 0
+# downloads the PACKAGES index with curl.exe, stage 1 plans the package
+# closure in R from that local file, PowerShell downloads the zips, and
+# stage 2 installs from the local files.
 $lib = Join-Path $WorkDir "library"
 $pkgVector = ($imports | ForEach-Object { '"' + $_ + '"' }) -join ", "
-$installScript = Join-Path $WorkDir "install_pkgs.R"
+$manifestPath = Join-Path $WorkDir "pkg-manifest.csv"
+$packagesDir = Join-Path $WorkDir "packages-index"
+$packagesPath = Join-Path $packagesDir "PACKAGES"
+$zipDir = Join-Path $WorkDir "pkg-zips"
+
+$curl = (Get-Command curl.exe -ErrorAction SilentlyContinue).Source
+if (-not $curl) { Stop-Build "curl.exe not found (expected in Windows 10/11 System32)" }
+New-Item -ItemType Directory -Force $packagesDir | Out-Null
+Write-Host "Downloading CRAN win.binary package index ..."
+for ($round = 1; $round -le 3; $round++) {
+    & $curl -fsSL --retry 3 -o $packagesPath `
+        "https://cloud.r-project.org/bin/windows/contrib/4.6/PACKAGES"
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $packagesPath) `
+        -and (Get-Item $packagesPath).Length -gt 100000) { break }
+    Write-Host "PACKAGES download failed (round $round), retrying ..."
+    Start-Sleep -Seconds 10
+}
+if (-not (Test-Path $packagesPath) -or (Get-Item $packagesPath).Length -lt 100000) {
+    Stop-Build "Failed to download the CRAN win.binary PACKAGES index"
+}
+
+$planScript = Join-Path $WorkDir "plan_pkgs.R"
 @"
 pkgs <- c($pkgVector)
 lib <- normalizePath("$($lib -replace '\\', '/')", mustWork = TRUE)
@@ -111,38 +148,137 @@ lib <- normalizePath("$($lib -replace '\\', '/')", mustWork = TRUE)
 # already present in the developer's user library are never copied here.
 Sys.unsetenv(c("R_LIBS_USER", "R_LIBS_SITE", "R_LIBS"))
 .libPaths(c(lib, .Library))
-options(repos = c(CRAN = "https://cloud.r-project.org"), timeout = 600)
-install.packages(pkgs, lib = lib, type = "win.binary",
-                 dependencies = c("Depends", "Imports", "LinkingTo"),
-                 Ncpus = as.integer(Sys.getenv("NUMBER_OF_PROCESSORS", "2")))
-info <- installed.packages(lib.loc = lib)
-installed <- rownames(info)
-missing <- setdiff(pkgs, installed)
+options(timeout = 180)
+# Read the index downloaded by curl.exe: R's download.file() is unreliable
+# on this build machine (throttled libcurl, hanging wininet).
+available <- available.packages(paste0("file:///", "$($packagesDir -replace '\\', '/')"))
+if (nrow(available) == 0) stop("CRAN win.binary package index is empty")
+missing_in_index <- setdiff(pkgs, rownames(available))
+if (length(missing_in_index) > 0) {
+    stop("Direct imports not in the CRAN win.binary index: ",
+         paste(missing_in_index, collapse = ", "))
+}
+deps <- tools::package_dependencies(pkgs, db = available, recursive = TRUE)
+closure <- unique(c(pkgs, unlist(deps)))
+closure <- setdiff(closure[!is.na(closure)], "R")
+# Base/recommended packages are not published as win.binary binaries.
+closure <- intersect(closure, rownames(available))
+url <- contrib.url("https://cloud.r-project.org", type = "win.binary")
+manifest <- data.frame(package = closure,
+                       version = available[closure, "Version"],
+                       stringsAsFactors = FALSE)
+manifest`$url <- paste0(url, "/", manifest`$package, "_", manifest`$version, ".zip")
+write.csv(manifest, "$($manifestPath -replace '\\', '/')",
+          row.names = FALSE, quote = FALSE)
+cat("Manifest:", nrow(manifest), "packages\n")
+"@ | Set-Content $planScript -Encoding ASCII
+
+Write-Host "Planning CRAN binary package closure ..."
+& (Join-Path $WorkDir "R\bin\R.exe") --vanilla --slave -f $planScript
+if ($LASTEXITCODE -ne 0) { Stop-Build "Package planning failed" }
+Remove-Item $planScript -ErrorAction SilentlyContinue
+Remove-Item $packagesDir -Recurse -Force -ErrorAction SilentlyContinue
+
+New-Item -ItemType Directory -Force $zipDir | Out-Null
+$manifest = Import-Csv $manifestPath
+$pending = @($manifest)
+$noProgress = 0
+# Batches of 8 per round; keep going until drained. A round that makes
+# no progress three times in a row means the network is down -- give up.
+for ($round = 1; $round -le 40 -and $pending.Count -gt 0; $round++) {
+    $beforeCount = $pending.Count
+    Write-Host "Downloading package binaries (round $round, $($pending.Count) remaining) ..."
+    $jobs = @()
+    foreach ($row in @($pending | Select-Object -First 8)) {
+        $dest = Join-Path $zipDir "$($row.package)_$($row.version).zip"
+        Remove-Item $dest -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $curl -ArgumentList @(
+            "-fsSL", "--retry", "2", "-o", $dest, $row.url) `
+            -PassThru -WindowStyle Hidden
+        $jobs += [pscustomobject]@{ Row = $row; Dest = $dest; Proc = $proc }
+    }
+    $jobs | ForEach-Object { $_.Proc } | Wait-Process
+    $results = foreach ($job in $jobs) {
+        $ok = $job.Proc.ExitCode -eq 0 -and (Test-Path $job.Dest) `
+            -and (Get-Item $job.Dest).Length -gt 1000
+        if ($ok) {
+            # Reject truncated downloads: a zip starts with "PK".
+            $bytes = [System.IO.File]::ReadAllBytes($job.Dest)[0..1]
+            $ok = $bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B
+        }
+        [pscustomobject]@{ Row = $job.Row; Ok = $ok }
+    }
+    $done = @($results | Where-Object Ok | ForEach-Object { $_.Row.package })
+    # Keep failed jobs and everything not attempted yet; only drop successes.
+    $pending = @($pending | Where-Object { $_.package -notin $done })
+    if ($pending.Count -lt $beforeCount) { $noProgress = 0 } else { $noProgress++ }
+    if ($noProgress -ge 3) { break }
+    if ($pending.Count -gt 0) { Start-Sleep -Seconds 5 }
+}
+if ($pending.Count -gt 0) {
+    Stop-Build "Failed to download package binaries: $($pending.package -join ', ')"
+}
+Remove-Item $manifestPath -ErrorAction SilentlyContinue
+
+$installScript = Join-Path $WorkDir "install_zips.R"
+@"
+pkgs <- c($pkgVector)
+lib <- normalizePath("$($lib -replace '\\', '/')", mustWork = TRUE)
+Sys.unsetenv(c("R_LIBS_USER", "R_LIBS_SITE", "R_LIBS"))
+.libPaths(c(lib, .Library))
+zips <- list.files("$($zipDir -replace '\\', '/')", pattern = "\\.zip$",
+                   full.names = TRUE)
+if (length(zips) == 0) stop("No downloaded package zips found")
+# install.packages() from local files skips a package whose dependencies
+# are not installed yet, so repeat passes until a pass installs nothing.
+# Only attempt zips for packages not installed yet (reinstalling the
+# whole set every pass is wasteful).
+pkg_of_zip <- function(z) sub("_.*$", "", basename(z))
+for (pass in 1:10) {
+    installed <- rownames(installed.packages(lib.loc = lib))
+    todo <- zips[!vapply(zips, function(z) pkg_of_zip(z) %in% installed,
+                         logical(1))]
+    if (length(todo) == 0) break
+    tryCatch(install.packages(todo, repos = NULL, type = "win.binary", lib = lib),
+             error = function(e) cat("install pass error:", conditionMessage(e), "\n"))
+    after <- rownames(installed.packages(lib.loc = lib))
+    cat("Install pass", pass, ":", length(todo), "attempted,",
+        length(after), "installed total\n")
+    if (length(after) <= length(installed)) break
+}
+
+# Direct imports plus the full transitive closure, minus base/recommended
+# packages (those ship in .Library). install.packages() can skip a binary
+# with a warning while the direct imports still install, so check both.
+missing_packages <- function() {
+    info <- installed.packages(lib.loc = lib)
+    installed <- rownames(info)
+    missing <- setdiff(pkgs, installed)
+    if (length(missing) == 0) {
+        deps <- tools::package_dependencies(pkgs, db = info, recursive = TRUE)
+        required <- unique(unlist(deps))
+        required <- setdiff(required[!is.na(required)], "R")
+        base_pkgs <- rownames(installed.packages(lib.loc = .Library))
+        required <- setdiff(required, base_pkgs)
+        missing <- setdiff(required, installed)
+    }
+    missing
+}
+missing <- missing_packages()
 if (length(missing) > 0) {
     stop("CRAN binary install missing: ", paste(missing, collapse = ", "))
 }
-# Catch a missing transitive binary: install.packages() can skip one with
-# a warning while the direct imports still install. Base/recommended
-# packages ship in .Library, so only staging-library installs are required.
-deps <- tools::package_dependencies(pkgs, db = info, recursive = TRUE)
-required <- unique(unlist(deps))
-required <- setdiff(required[!is.na(required)], "R")
-base_pkgs <- rownames(installed.packages(lib.loc = .Library))
-required <- setdiff(required, base_pkgs)
-missing_dep <- setdiff(required, installed)
-if (length(missing_dep) > 0) {
-    stop("CRAN binary install missing dependency: ",
-         paste(missing_dep, collapse = ", "))
-}
-cat("Installed", length(installed), "packages into", lib, "\n")
+cat("Installed", length(rownames(installed.packages(lib.loc = lib))),
+    "packages into", lib, "\n")
 "@ | Set-Content $installScript -Encoding ASCII
 
-Write-Host "Installing CRAN Windows binaries into $lib ..."
+Write-Host "Installing downloaded binaries into $lib ..."
 & (Join-Path $WorkDir "R\bin\R.exe") --vanilla --slave -f $installScript
 if ($LASTEXITCODE -ne 0) {
     Stop-Build "Package install failed (see output above; no source fallback)"
 }
 Remove-Item $installScript -ErrorAction SilentlyContinue
+Remove-Item $zipDir -Recurse -Force -ErrorAction SilentlyContinue
 
 $versionsScript = Join-Path $WorkDir "write_versions.R"
 @"
@@ -196,6 +332,22 @@ try {
         $tarball.FullName
     if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD INSTALL of CPxplorer failed" }
 } finally { Pop-Location }
+# Assert the installed package is actually slim: a silent deletion
+# failure above would otherwise ship ~713 MB of demo data. Installed
+# inst/ files merge into the package root.
+$installedPkg = Join-Path $lib "CPxplorer"
+$demoDir = Join-Path $installedPkg "cpxplorer-demo_2026-04-01"
+if (@(Get-ChildItem -Path $demoDir -Recurse -Filter "*.sky*" `
+        -ErrorAction SilentlyContinue).Count -ne 0) {
+    Stop-Build "Slim build failed: *.sky* files remain in installed CPxplorer"
+}
+if (@(Get-ChildItem -Path $installedPkg -Recurse -Filter "*.mp4" `
+        -ErrorAction SilentlyContinue).Count -ne 0) {
+    Stop-Build "Slim build failed: *.mp4 remains in installed CPxplorer"
+}
+if (-not (Test-Path (Join-Path $demoDir "GC\SkylineReportGC_NCI_Orbi_demo.xlsx"))) {
+    Stop-Build "Slim build failed: demo SkylineReportGC_NCI_Orbi_demo.xlsx missing"
+}
 $zip = Get-ChildItem -Path $WorkDir -Filter "CPxplorer_*.zip" |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip) { Stop-Build "CPxplorer binary zip not found in $WorkDir" }

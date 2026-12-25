@@ -9,8 +9,7 @@ Two tools, both included:
 
 How to use them
 ---------------
-1. Find CPions or CPquant in the Start menu (or on your Desktop, if you
-   chose Desktop icons during installation).
+1. Find CPions or CPquant in the Start menu.
 2. Double-click it. A window with the app opens by itself. Please wait
    a few seconds the first time: the app is starting.
 3. Work in the window as usual. Files you download go to wherever your

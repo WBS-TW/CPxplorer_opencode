@@ -12,6 +12,15 @@ param(
 $ErrorActionPreference = "Stop"
 $InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot)
 
+# Localhost polling must not go through a system proxy.
+[System.Net.WebRequest]::DefaultWebProxy = $null
+
+function Dump-LaunchLog {
+    Write-Host "app\launch.log:" -ForegroundColor Yellow
+    $log = Join-Path $InstallRoot "app\launch.log"
+    if (Test-Path $log) { Get-Content $log } else { Write-Host "(no launch.log)" }
+}
+
 function Fail([string]$Message) {
     Write-Host "SMOKE TEST FAILED: $Message" -ForegroundColor Red
     exit 1
@@ -65,6 +74,7 @@ try {
                 }
             }
         } else {
+            Dump-LaunchLog
             Fail "launcher exited before both apps answered"
         }
         if (-not ($found.CPions -and $found.CPquant)) {
@@ -73,9 +83,8 @@ try {
     }
 
     if (-not ($found.CPions -and $found.CPquant)) {
-        Write-Host "Timed out after ${TimeoutSec}s. app\launch.log:" -ForegroundColor Yellow
-        $log = Join-Path $InstallRoot "app\launch.log"
-        if (Test-Path $log) { Get-Content $log } else { Write-Host "(no launch.log)" }
+        Write-Host "Timed out after ${TimeoutSec}s." -ForegroundColor Yellow
+        Dump-LaunchLog
         Fail "did not find both <title>CPions</title> and <title>CPquant</title>"
     }
 } finally {

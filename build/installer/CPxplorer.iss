@@ -20,6 +20,7 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 UninstallDisplayName={#MyAppName}
 PrivilegesRequired=lowest
+MinVersion=10.0
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
@@ -43,3 +44,10 @@ Source: "{#SourceRoot}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{group}\CPions"; Filename: "{app}\CPions.exe"; WorkingDir: "{app}"
 Name: "{group}\CPquant"; Filename: "{app}\CPquant.exe"; WorkingDir: "{app}"
 Name: "{group}\README"; Filename: "{app}\README.txt"; WorkingDir: "{app}"
+
+; Runtime-generated files are not tracked by the installer, so remove
+; them explicitly or app\ survives uninstall.
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\app\browser-profile-*"
+Type: files; Name: "{app}\app\launch.log"
+Type: files; Name: "{app}\app\launch-error.log"

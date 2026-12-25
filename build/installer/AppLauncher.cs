@@ -21,6 +21,7 @@ internal static class AppLauncher
     private static readonly object LogLock = new object();
     private static string LogPath;
     private static bool SmokeMode;
+    private static string BrowserProfileDir;
 
     private static void LogLine(string text)
     {
@@ -140,6 +141,7 @@ internal static class AppLauncher
             try
             {
                 var request = (HttpWebRequest)WebRequest.Create(url);
+                request.Proxy = null; // localhost must not go through a system proxy
                 request.Timeout = 3000;
                 request.Method = "GET";
                 using (var response = (HttpWebResponse)request.GetResponse())
@@ -166,12 +168,11 @@ internal static class AppLauncher
     {
         string[] bases = new[]
         {
-            Environment.GetEnvironmentVariable("ProgramFilesX86"),
             Environment.GetEnvironmentVariable("ProgramFiles"),
             Environment.GetEnvironmentVariable("ProgramW6432"),
+            Environment.GetEnvironmentVariable("ProgramFilesX86"),
             Environment.GetEnvironmentVariable("LOCALAPPDATA")
         };
-        string[] candidates = new string[0];
         var found = new System.Collections.Generic.List<string>();
         foreach (string baseDir in bases)
         {
@@ -187,7 +188,7 @@ internal static class AppLauncher
                     found.Add(candidate);
             }
         }
-        candidates = found.ToArray();
+        string[] candidates = found.ToArray();
         if (candidates.Length == 0)
         {
             // No Edge/Chrome: fall back to the default browser. The server
@@ -196,7 +197,14 @@ internal static class AppLauncher
             Process.Start(url);
             return null;
         }
-        string profileDir = Path.Combine(root, "app", "browser-profile-" + app);
+        // Per-launch profile: a shared profile makes Chromium forward a
+        // second launch to the already-running browser process, whose new
+        // Process exits immediately and the launcher then kills its own
+        // server. A unique profile keeps each window a separate process
+        // whose exit we can wait on.
+        string profileDir = Path.Combine(root, "app", "browser-profile-" + app +
+            "-" + Process.GetCurrentProcess().Id);
+        BrowserProfileDir = profileDir;
         Directory.CreateDirectory(profileDir);
         var start = new ProcessStartInfo();
         start.FileName = candidates[0];
@@ -296,6 +304,11 @@ internal static class AppLauncher
                 if (browser != null)
                 {
                     browser.WaitForExit();
+                    if (BrowserProfileDir != null)
+                    {
+                        try { Directory.Delete(BrowserProfileDir, true); }
+                        catch { /* browser may still hold files; UninstallDelete covers leftovers */ }
+                    }
                 }
                 else
                 {
