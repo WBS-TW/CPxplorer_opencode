@@ -249,16 +249,36 @@ internal static class AppLauncher
                     "app\\launch.R). Please reinstall CPxplorer.");
                 return 1;
             }
-            int port = FindFreePort();
-            if (port < 0)
+            // Retry on the next port if the server exits early (e.g. a
+            // second launcher grabbed the probed port first). FindFreePort
+            // only probes; two launchers started together can both see
+            // 8765 as free.
+            int firstPort = FindFreePort();
+            if (firstPort < 0)
             {
                 ShowError(app, "All local ports 8765-8784 are busy. " +
                     "Close another copy of CPxplorer and try again.");
                 return 1;
             }
-            string url = "http://127.0.0.1:" + port + "/";
-            server = StartServer(root, app, port, launchR, rExe);
-            if (!WaitReady(url, app, server))
+            bool ready = false;
+            string url = null;
+            for (int port = firstPort; port <= 8784; port++)
+            {
+                url = "http://127.0.0.1:" + port + "/";
+                server = StartServer(root, app, port, launchR, rExe);
+                if (WaitReady(url, app, server))
+                {
+                    ready = true;
+                    break;
+                }
+                if (!server.HasExited)
+                {
+                    break; // timeout, not a port race: retrying won't help
+                }
+                KillTree(server.Id);
+                server = null;
+            }
+            if (!ready)
             {
                 ShowError(app, "The app did not start in time. " +
                     "Check the log below for details.");

@@ -46,7 +46,7 @@ try {
     $found = @{ CPions = $false; CPquant = $false }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline -and -not ($found.CPions -and $found.CPquant)) {
-        if ($launchers | Where-Object { -not $_.HasExited }) {
+        if (@($launchers | Where-Object { -not $_.HasExited }).Count -gt 0) {
             foreach ($port in 8765..8784) {
                 if ($found.CPions -and $found.CPquant) { break }
                 try {
@@ -60,7 +60,9 @@ try {
                             $found[$app] = $true
                         }
                     }
-                } catch { /* not up yet / not this port */ }
+                } catch {
+                    # not up yet / not this port
+                }
             }
         } else {
             Fail "launcher exited before both apps answered"

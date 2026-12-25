@@ -180,18 +180,25 @@ Get-ChildItem -Path (Join-Path $pkgSrc "inst\cpxplorer-demo_2026-04-01") -Recurs
 Get-ChildItem -Path (Join-Path $pkgSrc "inst") -Filter "*.mp4" -Force `
     -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
+# R CMD build --binary is not accepted by this R build (it builds a
+# tar.gz and warns), so build the tar.gz then use INSTALL --build,
+# which installs the package and leaves CPxplorer_*.zip in the cwd.
 Write-Host "Building slim CPxplorer binary..."
 Push-Location $WorkDir
 try {
-    & (Join-Path $RHome "bin\R.exe") CMD build --binary --no-build-vignettes $pkgSrc
+    & (Join-Path $RHome "bin\R.exe") CMD build --no-build-vignettes $pkgSrc
+    if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD build failed" }
+    $tarball = Get-ChildItem -Path $WorkDir -Filter "CPxplorer_*.tar.gz" |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $tarball) { Stop-Build "CPxplorer tarball not found in $WorkDir" }
+    Write-Host "Installing $($tarball.Name) into $lib ..."
+    & (Join-Path $RHome "bin\R.exe") CMD INSTALL --build "--library=$lib" `
+        $tarball.FullName
+    if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD INSTALL of CPxplorer failed" }
 } finally { Pop-Location }
-if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD build failed" }
 $zip = Get-ChildItem -Path $WorkDir -Filter "CPxplorer_*.zip" |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip) { Stop-Build "CPxplorer binary zip not found in $WorkDir" }
-Write-Host "Installing $($zip.Name) into $lib ..."
-& (Join-Path $RHome "bin\R.exe") CMD INSTALL "--library=$lib" $zip.FullName
-if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD INSTALL of CPxplorer failed" }
 
 if (-not $SkipSmokeTest) {
     Write-Host "Smoke-testing staged tree..."
