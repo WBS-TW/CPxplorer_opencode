@@ -166,12 +166,19 @@ internal static class AppLauncher
 
     private static Process OpenStandalone(string url, string app, string root)
     {
+        // Environment variables are the first guess, but some Windows
+        // images lack ProgramFilesX86 entirely (observed on a dev VM:
+        // Edge installed under "Program Files (x86)" was missed). Fall
+        // back to the standard directory names and the App Paths
+        // registry, which always records the installed browser.
         string[] bases = new[]
         {
             Environment.GetEnvironmentVariable("ProgramFiles"),
             Environment.GetEnvironmentVariable("ProgramW6432"),
             Environment.GetEnvironmentVariable("ProgramFilesX86"),
-            Environment.GetEnvironmentVariable("LOCALAPPDATA")
+            Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+            @"C:\Program Files",
+            @"C:\Program Files (x86)"
         };
         var found = new System.Collections.Generic.List<string>();
         foreach (string baseDir in bases)
@@ -186,6 +193,28 @@ internal static class AppLauncher
                 string candidate = Path.Combine(baseDir, sub);
                 if (File.Exists(candidate) && !found.Contains(candidate))
                     found.Add(candidate);
+            }
+        }
+        foreach (string exeName in new[] { "msedge.exe", "chrome.exe" })
+        {
+            foreach (string view in new[] { "", @"\WOW6432Node" })
+            {
+                try
+                {
+                    using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                        @"SOFTWARE" + view + @"\Microsoft\Windows\CurrentVersion\App Paths\"
+                        + exeName))
+                    {
+                        if (key != null)
+                        {
+                            string path = key.GetValue("") as string;
+                            if (!string.IsNullOrEmpty(path) && File.Exists(path) &&
+                                !found.Contains(path))
+                                found.Add(path);
+                        }
+                    }
+                }
+                catch { /* registry probe is best-effort */ }
             }
         }
         string[] candidates = found.ToArray();
