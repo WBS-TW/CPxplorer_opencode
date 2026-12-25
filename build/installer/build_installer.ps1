@@ -206,5 +206,30 @@ if (-not $SkipSmokeTest) {
     if ($LASTEXITCODE -ne 0) { Stop-Build "Smoke test failed" }
 }
 
-# Task 5 (Inno Setup compile) is added below this line.
-Stop-Build "Full build (Inno Setup) is not implemented yet"
+# --- Inno Setup compile ------------------------------------------------------
+$innoExe = $null
+$onPath = Get-Command $InnoSetup -ErrorAction SilentlyContinue
+if ($onPath) {
+    $innoExe = $onPath.Source
+} else {
+    foreach ($candidate in @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe")) {
+        if (Test-Path $candidate) { $innoExe = $candidate; break }
+    }
+}
+if (-not $innoExe) {
+    Stop-Build "Inno Setup compiler not found (-InnoSetup '$InnoSetup' not on PATH and no ISCC.exe in the usual install locations; install Inno Setup 6 or pass -InnoSetup <path to ISCC.exe>)"
+}
+New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+Write-Host "Compiling Inno Setup installer with $innoExe ..."
+& $innoExe "/DSourceRoot=$WorkDir" "/DOutputDir=$DistDir" `
+    "$PSScriptRoot\CPxplorer.iss"
+if ($LASTEXITCODE -ne 0) { Stop-Build "Inno Setup compile failed" }
+$setupExe = Join-Path $DistDir "CPxplorer-1.0-Windows-Setup.exe"
+if (-not (Test-Path $setupExe)) {
+    Stop-Build "Installer not produced at $setupExe"
+}
+Write-Host "Installer: $setupExe ($([math]::Round((Get-Item $setupExe).Length / 1MB, 1)) MB)"
+Write-Host "Build complete."
