@@ -99,7 +99,8 @@ main <- function(args = commandArgs(trailingOnly = TRUE)) {
             }
             try(dir.create(dirname(log_path), recursive = TRUE,
                            showWarnings = FALSE), silent = TRUE)
-            try(writeLines(c(paste(Sys.time(), msg)), log_path),
+            try(writeLines(c(paste(Sys.time(), msg)), log_path,
+                           append = TRUE),
                 silent = TRUE)
             cat(msg, "\n")
             quit(save = "no", status = 1L)

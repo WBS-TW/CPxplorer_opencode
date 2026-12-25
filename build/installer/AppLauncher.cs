@@ -68,6 +68,7 @@ internal static class AppLauncher
 
     private static void KillTree(int pid)
     {
+        bool killed = false;
         try
         {
             var kill = new Process();
@@ -78,9 +79,16 @@ internal static class AppLauncher
             kill.StartInfo.RedirectStandardOutput = true;
             kill.StartInfo.RedirectStandardError = true;
             kill.Start();
-            kill.WaitForExit(10000);
+            killed = kill.WaitForExit(10000) && kill.ExitCode == 0;
         }
-        catch { /* fall back to Process.Kill below */ }
+        catch { /* fall through to Process.Kill below */ }
+        if (!killed)
+        {
+            // Fallback: Process.Kill() does not kill descendants, but it
+            // at least stops the server process itself.
+            try { Process.GetProcessById(pid).Kill(); }
+            catch { /* already exited */ }
+        }
     }
 
     private static Process StartServer(string root, string app, int port,

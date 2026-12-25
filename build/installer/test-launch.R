@@ -70,36 +70,63 @@ expect_error(get_install_root(), "no root determinable")
 commandArgs <- real_commandArgs
 
 # find_free_port: in range, skips an occupied port. A real listener
-# (python http.server) holds p1; the test kills it afterwards.
+# (python http.server) holds p1; the test kills only that PID afterwards.
+# (system2(..., wait = FALSE) does not reliably return the child PID on
+# Windows, so start the holder via PowerShell and record its PID.)
 p1 <- find_free_port(8765:8770)
 stopifnot(is.integer(p1), p1 %in% 8765:8770)
 python <- Sys.which("python")
-if (nzchar(python)) {
-    system2(python, c("-m", "http.server", as.character(p1), "--bind", "127.0.0.1"),
-            stdout = FALSE, stderr = FALSE, wait = FALSE)
-    # Wait until the holder is actually listening (probe like find_free_port).
-    occupied <- FALSE
-    for (i in seq_len(15L)) {
-        conn <- suppressWarnings(tryCatch(
-            socketConnection(host = "127.0.0.1", port = p1, server = FALSE,
-                             blocking = FALSE, open = "r"),
-            error = function(e) NULL
-        ))
-        if (!is.null(conn)) {
-            close(conn)
-            occupied <- TRUE
-            break
-        }
-        Sys.sleep(1)
-    }
-    stopifnot(occupied)
-    p2 <- find_free_port(8765:8770)
-    stopifnot(p2 %in% 8765:8770, p2 != p1)
-    system2("taskkill", c("/F", "/IM", "python.exe"), stdout = FALSE,
-            stderr = FALSE)
-    Sys.sleep(1)
-} else {
-    cat("test-launch.R: python not found, skipped occupied-port check\n")
+if (!nzchar(python)) {
+    stop("python not found: required for the occupied-port check")
 }
+holder_pid <- NA_integer_
+kill_holder <- function() {
+    if (!is.na(holder_pid)) {
+        system2("taskkill", c("/PID", as.character(holder_pid), "/T", "/F"),
+                stdout = FALSE, stderr = FALSE)
+        holder_pid <<- NA_integer_
+    }
+}
+on.exit(kill_holder(), add = TRUE)
+pid_file <- file.path(tempdir(), "cpions-holder-pid.txt")
+holder_script <- file.path(tempdir(), "cpions-holder.ps1")
+writeLines(c(
+    sprintf("$p = Start-Process -FilePath '%s' -ArgumentList @('-m', 'http.server', '%s', '--bind', '127.0.0.1') -PassThru -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+            python, p1, file.path(tempdir(), "cpions-holder-out.txt"),
+            file.path(tempdir(), "cpions-holder-err.txt")),
+    sprintf("Set-Content -Path '%s' -Value $p.Id", pid_file)
+), holder_script)
+unlink(pid_file)
+# wait = FALSE: system2(wait = TRUE) blocks on the inherited pipe even
+# after PowerShell exits (the Python child holds the handles).
+system2("powershell", c("-NoProfile", "-File", holder_script),
+        stdout = FALSE, stderr = FALSE, wait = FALSE)
+for (i in seq_len(15L)) {
+    if (file.exists(pid_file)) break
+    Sys.sleep(1)
+}
+stopifnot(file.exists(pid_file))
+holder_pid <- suppressWarnings(as.integer(readLines(pid_file)[1L]))
+stopifnot(!is.na(holder_pid))
+# Wait until the holder is actually listening (probe like find_free_port).
+occupied <- FALSE
+for (i in seq_len(15L)) {
+    conn <- suppressWarnings(tryCatch(
+        socketConnection(host = "127.0.0.1", port = p1, server = FALSE,
+                         blocking = FALSE, open = "r"),
+        error = function(e) NULL
+    ))
+    if (!is.null(conn)) {
+        close(conn)
+        occupied <- TRUE
+        break
+    }
+    Sys.sleep(1)
+}
+stopifnot(occupied)
+p2 <- find_free_port(8765:8770)
+stopifnot(p2 %in% 8765:8770, p2 != p1)
+kill_holder()
+Sys.sleep(1)
 
 cat("test-launch.R: all checks passed\n")
