@@ -358,6 +358,17 @@ if (-not $SkipSmokeTest) {
     if ($LASTEXITCODE -ne 0) { Stop-Build "Smoke test failed" }
 }
 
+# The smoke test above writes app\launch*.log (and may leave a
+# browser-profile-* dir) into the staging tree; Inno packs app\* wholesale,
+# so purge those runtime artifacts or every shipped installer carries a
+# stale build-machine log. launch.R recreates the logs on first launch.
+Get-ChildItem -Path (Join-Path $WorkDir "app") -Filter "launch*.log" `
+    -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -Path (Join-Path $WorkDir "app") -Directory `
+    -Filter "browser-profile-*" -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
 # --- Inno Setup compile ------------------------------------------------------
 $innoExe = $null
 $onPath = Get-Command $InnoSetup -ErrorAction SilentlyContinue

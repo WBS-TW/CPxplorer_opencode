@@ -70,15 +70,13 @@ expect_error(get_install_root(), "no root determinable")
 commandArgs <- real_commandArgs
 
 # find_free_port: in range, skips an occupied port. A real listener
-# (python http.server) holds p1; the test kills only that PID afterwards.
+# (PowerShell TcpListener, built into Windows -- no Python dependency)
+# holds p1; the test kills only that PID afterwards. There is no skip
+# path: if the holder never starts or never listens, the test fails.
 # (system2(..., wait = FALSE) does not reliably return the child PID on
 # Windows, so start the holder via PowerShell and record its PID.)
 p1 <- find_free_port(8765:8770)
 stopifnot(is.integer(p1), p1 %in% 8765:8770)
-python <- Sys.which("python")
-if (!nzchar(python)) {
-    cat("test-launch.R: python not found, skipped occupied-port check\n")
-} else {
 holder_pid <- NA_integer_
 kill_holder <- function() {
     if (!is.na(holder_pid)) {
@@ -88,18 +86,30 @@ kill_holder <- function() {
     }
 }
 on.exit(kill_holder(), add = TRUE)
+# Full path: powershell.exe is not in System32, and PATH is not guaranteed
+# to include its directory.
+powershell_exe <- file.path(Sys.getenv("SystemRoot"), "System32",
+                            "WindowsPowerShell", "v1.0", "powershell.exe")
+stopifnot(file.exists(powershell_exe))
 pid_file <- file.path(tempdir(), "cpions-holder-pid.txt")
+holder_listener <- file.path(tempdir(), "cpions-holder-listener.ps1")
+writeLines(c(
+    sprintf("$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, %s)", p1),
+    "$listener.Start()",
+    "while ($true) { Start-Sleep -Seconds 1 }"
+), holder_listener)
 holder_script <- file.path(tempdir(), "cpions-holder.ps1")
 writeLines(c(
-    sprintf("$p = Start-Process -FilePath '%s' -ArgumentList @('-m', 'http.server', '%s', '--bind', '127.0.0.1') -PassThru -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
-            python, p1, file.path(tempdir(), "cpions-holder-out.txt"),
+    sprintf("$p = Start-Process -FilePath '%s' -ArgumentList @('-NoProfile', '-File', '%s') -PassThru -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+            powershell_exe,
+            holder_listener, file.path(tempdir(), "cpions-holder-out.txt"),
             file.path(tempdir(), "cpions-holder-err.txt")),
     sprintf("Set-Content -Path '%s' -Value $p.Id", pid_file)
 ), holder_script)
 unlink(pid_file)
 # wait = FALSE: system2(wait = TRUE) blocks on the inherited pipe even
-# after PowerShell exits (the Python child holds the handles).
-system2("powershell", c("-NoProfile", "-File", holder_script),
+# after PowerShell exits (the holder child holds the handles).
+system2(powershell_exe, c("-NoProfile", "-File", holder_script),
         stdout = FALSE, stderr = FALSE, wait = FALSE)
 for (i in seq_len(15L)) {
     if (file.exists(pid_file)) break
@@ -128,6 +138,5 @@ p2 <- find_free_port(8765:8770)
 stopifnot(p2 %in% 8765:8770, p2 != p1)
 kill_holder()
 Sys.sleep(1)
-}
 
 cat("test-launch.R: all checks passed\n")
