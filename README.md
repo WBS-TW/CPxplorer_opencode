@@ -45,8 +45,10 @@ has been downloaded.
 
 The installer is not code-signed, so Windows SmartScreen may warn on
 first launch: choose **More info → Run anyway**. After installing,
-launch CPions or CPquant from the Start Menu; the app opens in its own
-browser window. Closing the window stops the app.
+launch CPions or CPquant from the Start Menu. When Microsoft Edge or
+Google Chrome is installed, the app opens in its own standalone browser
+window; otherwise it opens in your default browser. Closing the window
+stops the app.
 
 <!-- You can install the released version of CPxplorer from [CRAN](https://CRAN.R-project.org) with: -->
 

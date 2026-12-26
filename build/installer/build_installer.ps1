@@ -31,6 +31,27 @@ function Test-PathEqualOrUnder {
     return $childNorm -eq $parentNorm -or $childNorm.StartsWith($parentNorm, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+# Writes library\package-versions.txt from the current staging library.
+# Called after the CRAN installs (so -StageOnly still gets one) and again
+# after the slim CPxplorer install, which is the only install that
+# happens after the first call.
+function Write-PackageVersions {
+    $versionsScript = Join-Path $WorkDir "write_versions.R"
+    @"
+lib <- normalizePath("$($lib -replace '\\', '/')", mustWork = TRUE)
+info <- installed.packages(lib.loc = lib)
+out <- data.frame(package = rownames(info), version = info[, "Version"],
+                  stringsAsFactors = FALSE)
+out <- out[order(out`$package), ]
+write.csv(out, "$((Join-Path $lib 'package-versions.txt') -replace '\\', '/')",
+          row.names = FALSE, quote = FALSE)
+cat("Wrote", nrow(out), "rows to package-versions.txt\n")
+"@ | Set-Content $versionsScript -Encoding ASCII
+    & (Join-Path $WorkDir "R\bin\R.exe") --vanilla --slave -f $versionsScript
+    if ($LASTEXITCODE -ne 0) { Stop-Build "Writing package-versions.txt failed" }
+    Remove-Item $versionsScript -ErrorAction SilentlyContinue
+}
+
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..\..").Path
 if ([string]::IsNullOrEmpty($WorkDir)) { $WorkDir = Join-Path $PSScriptRoot "staging" }
 if ([string]::IsNullOrEmpty($DistDir)) { $DistDir = Join-Path $RepoRoot "dist" }
@@ -127,7 +148,7 @@ if (-not $curl) { Stop-Build "curl.exe not found (expected in Windows 10/11 Syst
 New-Item -ItemType Directory -Force $packagesDir | Out-Null
 Write-Host "Downloading CRAN win.binary package index ..."
 for ($round = 1; $round -le 3; $round++) {
-    & $curl -fsSL --retry 3 -o $packagesPath `
+    & $curl -fsSL --retry 3 --max-time 300 -o $packagesPath `
         "https://cloud.r-project.org/bin/windows/contrib/4.6/PACKAGES"
     if ($LASTEXITCODE -eq 0 -and (Test-Path $packagesPath) `
         -and (Get-Item $packagesPath).Length -gt 100000) { break }
@@ -193,7 +214,7 @@ for ($round = 1; $round -le 40 -and $pending.Count -gt 0; $round++) {
         $dest = Join-Path $zipDir "$($row.package)_$($row.version).zip"
         Remove-Item $dest -ErrorAction SilentlyContinue
         $proc = Start-Process -FilePath $curl -ArgumentList @(
-            "-fsSL", "--retry", "2", "-o", $dest, $row.url) `
+            "-fsSL", "--retry", "2", "--max-time", "600", "-o", $dest, $row.url) `
             -PassThru -WindowStyle Hidden
         $jobs += [pscustomobject]@{ Row = $row; Dest = $dest; Proc = $proc }
     }
@@ -280,20 +301,7 @@ if ($LASTEXITCODE -ne 0) {
 Remove-Item $installScript -ErrorAction SilentlyContinue
 Remove-Item $zipDir -Recurse -Force -ErrorAction SilentlyContinue
 
-$versionsScript = Join-Path $WorkDir "write_versions.R"
-@"
-lib <- normalizePath("$($lib -replace '\\', '/')", mustWork = TRUE)
-info <- installed.packages(lib.loc = lib)
-out <- data.frame(package = rownames(info), version = info[, "Version"],
-                  stringsAsFactors = FALSE)
-out <- out[order(out`$package), ]
-write.csv(out, "$((Join-Path $lib 'package-versions.txt') -replace '\\', '/')",
-          row.names = FALSE, quote = FALSE)
-cat("Wrote", nrow(out), "rows to package-versions.txt\n")
-"@ | Set-Content $versionsScript -Encoding ASCII
-& (Join-Path $WorkDir "R\bin\R.exe") --vanilla --slave -f $versionsScript
-if ($LASTEXITCODE -ne 0) { Stop-Build "Writing package-versions.txt failed" }
-Remove-Item $versionsScript -ErrorAction SilentlyContinue
+Write-PackageVersions
 
 if ($StageOnly) {
     Write-Host "StageOnly: done."
@@ -322,13 +330,16 @@ Get-ChildItem -Path (Join-Path $pkgSrc "inst") -Filter "*.mp4" -Force `
 Write-Host "Building slim CPxplorer binary..."
 Push-Location $WorkDir
 try {
-    & (Join-Path $RHome "bin\R.exe") CMD build --no-build-vignettes $pkgSrc
+    # Use the staged R, not the build machine's: CMD INSTALL's dependency
+    # check must consult only the staging library, never the dev library.
+    $stagedR = Join-Path $WorkDir "R\bin\R.exe"
+    & $stagedR CMD build --no-build-vignettes $pkgSrc
     if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD build failed" }
     $tarball = Get-ChildItem -Path $WorkDir -Filter "CPxplorer_*.tar.gz" |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $tarball) { Stop-Build "CPxplorer tarball not found in $WorkDir" }
     Write-Host "Installing $($tarball.Name) into $lib ..."
-    & (Join-Path $RHome "bin\R.exe") CMD INSTALL --build "--library=$lib" `
+    & $stagedR CMD INSTALL --build "--library=$lib" `
         $tarball.FullName
     if ($LASTEXITCODE -ne 0) { Stop-Build "R CMD INSTALL of CPxplorer failed" }
 } finally { Pop-Location }
@@ -351,6 +362,9 @@ if (-not (Test-Path (Join-Path $demoDir "GC\SkylineReportGC_NCI_Orbi_demo.xlsx")
 $zip = Get-ChildItem -Path $WorkDir -Filter "CPxplorer_*.zip" |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip) { Stop-Build "CPxplorer binary zip not found in $WorkDir" }
+# CPxplorer itself is installed only now; regenerate so the versions
+# file includes it.
+Write-PackageVersions
 
 if (-not $SkipSmokeTest) {
     Write-Host "Smoke-testing staged tree..."

@@ -195,26 +195,33 @@ internal static class AppLauncher
                     found.Add(candidate);
             }
         }
+        // Per-user installs (e.g. Chrome) register under CurrentUser;
+        // system installs under LocalMachine. Probe both.
         foreach (string exeName in new[] { "msedge.exe", "chrome.exe" })
         {
-            foreach (string view in new[] { "", @"\WOW6432Node" })
+            foreach (Microsoft.Win32.RegistryKey hive in new[]
+                { Microsoft.Win32.Registry.LocalMachine,
+                  Microsoft.Win32.Registry.CurrentUser })
             {
-                try
+                foreach (string view in new[] { "", @"\WOW6432Node" })
                 {
-                    using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                        @"SOFTWARE" + view + @"\Microsoft\Windows\CurrentVersion\App Paths\"
-                        + exeName))
+                    try
                     {
-                        if (key != null)
+                        using (var key = hive.OpenSubKey(
+                            @"SOFTWARE" + view + @"\Microsoft\Windows\CurrentVersion\App Paths\"
+                            + exeName))
                         {
-                            string path = key.GetValue("") as string;
-                            if (!string.IsNullOrEmpty(path) && File.Exists(path) &&
-                                !found.Contains(path))
-                                found.Add(path);
+                            if (key != null)
+                            {
+                                string path = key.GetValue("") as string;
+                                if (!string.IsNullOrEmpty(path) && File.Exists(path) &&
+                                    !found.Contains(path))
+                                    found.Add(path);
+                            }
                         }
                     }
+                    catch { /* registry probe is best-effort */ }
                 }
-                catch { /* registry probe is best-effort */ }
             }
         }
         string[] candidates = found.ToArray();
@@ -298,6 +305,7 @@ internal static class AppLauncher
                 return 1;
             }
             bool ready = false;
+            bool timedOut = false;
             string url = null;
             for (int port = firstPort; port <= 8784; port++)
             {
@@ -310,15 +318,21 @@ internal static class AppLauncher
                 }
                 if (!server.HasExited)
                 {
-                    break; // timeout, not a port race: retrying won't help
+                    // Timeout: the server is still running but never
+                    // answered, so retrying another port won't help.
+                    timedOut = true;
+                    break;
                 }
                 KillTree(server.Id);
                 server = null;
             }
             if (!ready)
             {
-                ShowError(app, "The app did not start in time. " +
-                    "Check the log below for details.");
+                ShowError(app, timedOut
+                    ? "The app did not start in time. " +
+                      "Check the log below for details."
+                    : "The app could not start on any local port 8765-8784. " +
+                      "Check the log below for details.");
                 return 1;
             }
             if (smoke)

@@ -36,6 +36,7 @@ $baselineR = @(Get-Process R, Rterm -ErrorAction SilentlyContinue |
     Select-Object -ExpandProperty Id)
 
 $launchers = @()
+$launcherByApp = @{}
 function Stop-Launchers {
     foreach ($proc in $launchers) {
         if ($proc -and -not $proc.HasExited) {
@@ -50,11 +51,20 @@ try {
             -ArgumentList "--smoke" -PassThru -WindowStyle Hidden
         if (-not $proc) { Fail "could not start $app.exe" }
         $launchers += $proc
+        $launcherByApp[$app] = $proc
     }
 
     $found = @{ CPions = $false; CPquant = $false }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline -and -not ($found.CPions -and $found.CPquant)) {
+        # Fail fast: a launcher that exited before its app answered will
+        # never answer, so don't wait out the full timeout for it.
+        foreach ($app in @("CPions", "CPquant")) {
+            if (-not $found[$app] -and $launcherByApp[$app].HasExited) {
+                Dump-LaunchLog
+                Fail "$app launcher exited before serving"
+            }
+        }
         if (@($launchers | Where-Object { -not $_.HasExited }).Count -gt 0) {
             foreach ($port in 8765..8784) {
                 if ($found.CPions -and $found.CPquant) { break }
